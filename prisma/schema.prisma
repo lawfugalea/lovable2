@@ -1,0 +1,28 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model PageState {
+  id          String   @id @default(cuid())
+  householdId String
+  page        String
+  data        Json
+  updatedAt   DateTime @updatedAt
+  updatedBy   String?
+
+  @@unique([householdId, page])
+}
+
+model User {
+  id        String   @id @default(cuid())
+  name      String?
+  email     String   @unique
+  password  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
