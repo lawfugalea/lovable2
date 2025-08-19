@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider          = "postgresql"
+  url               = env("DATABASE_URL")
+  shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
 }
 
 model PageState {
@@ -25,4 +26,66 @@ model User {
   password  String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  // Back-relations for households/memberships
+  ownedHouseholds Household[]  @relation("OwnerHouseholds")
+  memberships     Membership[]
+}
+
+// --- Household & Invites (additive) ---
+
+enum MemberRole {
+  OWNER
+  MEMBER
+}
+
+enum InviteStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
+model Household {
+  id        String   @id @default(cuid())
+  name      String
+  ownerId   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Named relation pairs with User.ownedHouseholds
+  owner   User         @relation("OwnerHouseholds", fields: [ownerId], references: [id])
+  members Membership[]
+  invites Invite[]
+}
+
+model Membership {
+  id          String     @id @default(cuid())
+  userId      String
+  householdId String
+  role        MemberRole @default(MEMBER)
+  createdAt   DateTime   @default(now())
+
+  user      User      @relation(fields: [userId], references: [id])
+  household Household @relation(fields: [householdId], references: [id])
+
+  @@unique([userId, householdId], name: "userId_householdId")
+  @@index([householdId])
+}
+
+model Invite {
+  id           String       @id @default(cuid())
+  householdId  String
+  email        String?
+  role         MemberRole   @default(MEMBER)
+  token        String       @unique
+  status       InviteStatus @default(PENDING)
+  expiresAt    DateTime
+  invitedById  String
+  acceptedById String?
+  acceptedAt   DateTime?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  household Household @relation(fields: [householdId], references: [id])
 }
