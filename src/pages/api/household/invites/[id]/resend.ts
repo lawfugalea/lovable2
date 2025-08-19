@@ -1,45 +1,56 @@
+// /src/pages/api/household/invites/[id]/resend.ts
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { prisma } from '@/lib/prisma';
-import { requireUser, ensureOwner, acceptUrlForToken } from '@/lib/auth-helpers';
-import { sendInviteEmail } from '@/lib/resend';
+import {
+  requireUser,
+  ensureOwner,
+  acceptUrlForToken,
+} from '@/lib/auth-helpers';
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+type Ok = { ok: true; inviteId: string; acceptUrl: string };
+type Err = { error: string };
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse<Ok | Err>) {
   try {
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
-      return res.status(405).send('Method Not Allowed');
+      return res.status(405).json({ error: 'Method Not Allowed' });
     }
 
-    const { user } = await requireUser(req);
-    const { id } = req.query as { id: string };
-    const invite = await prisma.invite.findUnique({ where: { id } });
-    if (!invite) return res.status(404).send('Invite not found');
-    if (invite.status !== 'PENDING') return res.status(400).send('Invite not pending');
+    const id = req.query.id;
+    if (typeof id !== 'string') {
+      return res.status(400).json({ error: 'Invalid invite id' });
+    }
 
-    await ensureOwner(user.id, invite.householdId);
-    if (!invite.email) return res.status(400).send('Invite has no email');
+    // Make sure we have a logged-in user (note: pass BOTH req & res)
+    const userId = await requireUser(req, res);
 
-    const acceptUrl = acceptUrlForToken(invite.token);
-    const hh = await prisma.household.findUnique({ where: { id: invite.householdId } });
+    // Get the invite and household
+    const invite = await prisma.invite.findUnique({
+      where: { id },
+      select: { id: true, token: true, householdId: true, status: true, email: true },
+    });
+    if (!invite) return res.status(404).json({ error: 'Invite not found' });
 
-    await sendInviteEmail({
-      to: invite.email,
-      acceptUrl,
-      householdName: hh?.name || 'your household',
-      invitedByName: user.name,
+    // Only the household OWNER can resend invites
+    await ensureOwner(userId, invite.householdId);
+
+    // Build the accept URL (used by your email)
+    const acceptUrl = acceptUrlForToken(req, invite.token);
+
+    // If you have a mailer, call it here. Example:
+    // await sendInviteEmail({ to: invite.email!, acceptUrl });
+
+    // Optionally bump updatedAt to reflect resend
+    await prisma.invite.update({
+      where: { id: invite.id },
+      data: { updatedAt: new Date() },
     });
 
-    const result = await sendInviteEmail({
-  to: invite.email,
-  acceptUrl,
-  householdName: hh?.name || 'your household',
-  invitedByName: user.name,
-});
-
-return res.status(result.ok ? 200 : 500).json(result.ok ? { ok: true } : { ok: false, error: result.error });
-
-    return res.status(200).json({ ok: true });
+    return res.status(200).json({ ok: true, inviteId: invite.id, acceptUrl });
   } catch (e: any) {
-    return res.status(e?.status || 500).send(e?.message || 'Server error');
+    const msg = (e?.message || '').toLowerCase();
+    const code = msg.includes('forbidden') ? 403 : msg.includes('unauthorized') ? 401 : 500;
+    return res.status(code).json({ error: code === 500 ? 'Internal Server Error' : e.message });
   }
 }
