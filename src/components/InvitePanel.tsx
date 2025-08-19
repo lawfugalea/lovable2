@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSession } from 'next-auth/react';
 
 type CreateInviteResponse = {
@@ -13,7 +13,7 @@ type CreateInviteResponse = {
 
 export default function InvitePanel() {
   const { data: session, status } = useSession();
-  const [householdId, setHouseholdId] = useState<string>('');
+  const [householdId, setHouseholdId] = useState('');
   const [email, setEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<CreateInviteResponse | null>(null);
@@ -21,37 +21,25 @@ export default function InvitePanel() {
 
   const disabled = submitting || !email || !householdId || status !== 'authenticated';
 
-  // 1) On mount, ensure we have a householdId. If none, create a default one.
+  // Derive/ensure householdId (same logic you approved earlier)
   useEffect(() => {
     let mounted = true;
     (async () => {
       if (status !== 'authenticated') return;
-      // Prefer ?hid= from URL if present
       const qs = new URLSearchParams(window.location.search);
       const hid = qs.get('hid');
-      if (hid) {
-        if (mounted) setHouseholdId(hid);
-        return;
-      }
-      // If you already store activeHouseholdId in session, prefer that:
+      if (hid) { if (mounted) setHouseholdId(hid); return; }
       const sessionHid = (session as any)?.user?.activeHouseholdId as string | undefined;
-      if (sessionHid) {
-        if (mounted) setHouseholdId(sessionHid);
-        return;
-      }
-      // Fallback: ask backend to create/get default household
+      if (sessionHid) { if (mounted) setHouseholdId(sessionHid); return; }
       try {
         const r = await fetch('/api/household/create-default', { method: 'POST' });
-        if (!r.ok) throw new Error(await r.text());
-        const json = await r.json();
-        if (json?.householdId && mounted) setHouseholdId(json.householdId);
+        const j = await r.json();
+        if (mounted) setHouseholdId(j?.householdId || '');
       } catch (e: any) {
         setError(e?.message || 'Could not get a household');
       }
     })();
-    return () => {
-      mounted = false;
-    };
+    return () => { mounted = false; };
   }, [status, session]);
 
   async function onInviteClick() {
@@ -62,11 +50,7 @@ export default function InvitePanel() {
       const r = await fetch('/api/household/invites', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          householdId,
-          email: email.trim().toLowerCase(),
-          role: 'MEMBER',
-        }),
+        body: JSON.stringify({ householdId, email: email.trim().toLowerCase(), role: 'MEMBER' }),
       });
       const text = await r.text();
       if (!r.ok) throw new Error(text || `Invite failed (${r.status})`);
@@ -84,12 +68,14 @@ export default function InvitePanel() {
   }
 
   return (
-    <div className="rounded-xl border border-gray-800/40 bg-gray-900/20 p-4">
-      <h3 className="text-lg font-semibold mb-3">Invite to household</h3>
+    <div className="rounded-2xl border border-white/15 bg-white/60 backdrop-blur p-4 sm:p-5 shadow-sm">
+      <h3 className="text-base sm:text-lg font-semibold mb-2 text-gray-900">Invite to household</h3>
+      <p className="text-sm text-gray-600 mb-4">
+        Send an email invite or share the link so your partner can join this household.
+      </p>
 
-      <div className="mb-2 text-xs text-gray-400">
-        Household:&nbsp;
-        <span className="font-mono text-gray-300">{householdId || 'loading…'}</span>
+      <div className="mb-2 text-xs text-gray-500">
+        Household:&nbsp;<span className="font-mono">{householdId || '—'}</span>
       </div>
 
       <div className="flex flex-col sm:flex-row gap-2">
@@ -98,16 +84,16 @@ export default function InvitePanel() {
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           placeholder="partner@example.com"
-          className="w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 outline-none focus:border-gray-500"
+          className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-fuchsia-400/60"
         />
         <button
           type="button"
           onClick={onInviteClick}
           disabled={disabled}
-          className={`rounded-lg px-4 py-2 text-sm ${
+          className={`rounded-xl px-4 py-2 text-sm font-medium transition ${
             disabled
-              ? 'cursor-not-allowed bg-gray-800 text-gray-500'
-              : 'bg-white/10 hover:bg-white/20 text-white'
+              ? 'cursor-not-allowed bg-gray-200 text-gray-500'
+              : 'bg-fuchsia-600 text-white hover:bg-fuchsia-700 shadow-sm'
           }`}
         >
           {submitting ? 'Sending…' : 'Invite'}
@@ -115,25 +101,35 @@ export default function InvitePanel() {
       </div>
 
       {error && (
-        <div className="mt-3 text-sm text-red-400">
-          {error}
-        </div>
+        <div className="mt-3 text-sm text-red-600">{error}</div>
       )}
 
       {result && (
-        <div className="mt-3 text-sm text-gray-200 space-y-2">
-          <div>
-            Invite created for <span className="font-medium">{result.email || 'link-only'}</span>
-            {result.emailStatus?.ok ? ' — email sent ✅' : result.email ? ' — email failed ❌' : null}
+        <div className="mt-4 space-y-2">
+          <div className="text-sm text-gray-900">
+            Invite created for{' '}
+            <span className="font-medium">{result.email || 'link-only'}</span>
+            {result.emailStatus?.ok ? (
+              <span className="ml-2 inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-700">
+                email sent
+              </span>
+            ) : result.email ? (
+              <span className="ml-2 inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
+                email failed
+              </span>
+            ) : null}
           </div>
-          <div className="text-xs text-gray-400">
-            Accept link (share if needed):
+
+          <div>
+            <div className="text-xs text-gray-600">Accept link (share if needed):</div>
             <div className="mt-1 flex items-center gap-2">
-              <code className="break-all rounded bg-black/30 px-2 py-1">{result.acceptUrl}</code>
+              <code className="flex-1 break-all rounded-lg bg-gray-100 px-2 py-1 text-xs text-gray-800">
+                {result.acceptUrl}
+              </code>
               <button
                 type="button"
-                className="rounded border border-gray-600 px-2 py-1 hover:bg-gray-800"
                 onClick={() => navigator.clipboard.writeText(result.acceptUrl)}
+                className="rounded-lg border border-gray-300 bg-white px-2 py-1 text-xs hover:bg-gray-50"
               >
                 Copy
               </button>

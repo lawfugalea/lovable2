@@ -10,15 +10,11 @@ type InviteItem = {
   email?: string | null;
   role: 'OWNER' | 'MEMBER';
   status: 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
-  token?: string;
   expiresAt: string;
-  createdAt?: string;
 };
 
 export default function SettingsPage() {
   const { status, data: session } = useSession();
-
-  // Discover householdId for listing invites (InvitePanel handles its own, but we need it here too)
   const [householdId, setHouseholdId] = useState<string>('');
   const [loadingHid, setLoadingHid] = useState(true);
 
@@ -26,22 +22,11 @@ export default function SettingsPage() {
     let mounted = true;
     (async () => {
       if (status !== 'authenticated') return;
-      // prefer ?hid=... in URL
       const qs = new URLSearchParams(window.location.search);
       const hid = qs.get('hid');
-      if (hid && mounted) {
-        setHouseholdId(hid);
-        setLoadingHid(false);
-        return;
-      }
-      // if session carries it (optional future), use it
+      if (hid) { if (mounted) setHouseholdId(hid); setLoadingHid(false); return; }
       const sessHid = (session as any)?.user?.activeHouseholdId as string | undefined;
-      if (sessHid && mounted) {
-        setHouseholdId(sessHid);
-        setLoadingHid(false);
-        return;
-      }
-      // fallback: create/get default
+      if (sessHid) { if (mounted) setHouseholdId(sessHid); setLoadingHid(false); return; }
       try {
         const r = await fetch('/api/household/create-default', { method: 'POST' });
         const j = await r.json();
@@ -56,7 +41,7 @@ export default function SettingsPage() {
   if (status === 'loading' || loadingHid) {
     return (
       <Layout>
-        <div className="min-h-[50vh] flex items-center justify-center text-sm text-gray-400">Loading…</div>
+        <div className="min-h-[50vh] flex items-center justify-center text-sm text-gray-500">Loading…</div>
       </Layout>
     );
   }
@@ -64,36 +49,37 @@ export default function SettingsPage() {
   if (status === 'unauthenticated') {
     return (
       <Layout>
-        <div className="p-6 text-red-400">Sign in required</div>
+        <div className="p-6 text-red-600">Sign in required</div>
       </Layout>
     );
   }
 
   return (
     <Layout>
-      <Head>
-        <title>Household Settings – Houseflow</title>
-      </Head>
+      <Head><title>Household Settings – Houseflow</title></Head>
 
-      <main className="mx-auto max-w-3xl px-4 py-6 space-y-6">
-        <header className="mb-2 flex items-center justify-between">
-          <h1 className="text-2xl font-semibold">Household Settings</h1>
-          <span className="text-xs text-gray-400">
-            Household:&nbsp;
-            <span className="font-mono text-gray-300">{householdId || '—'}</span>
-          </span>
-        </header>
+      {/* Gradient header to match Finances */}
+      <section className="mx-4 sm:mx-6 mt-4 rounded-3xl bg-gradient-to-r from-fuchsia-600 to-purple-500 text-white p-6 sm:p-7 shadow">
+        <h1 className="text-xl sm:text-2xl font-semibold">Household Settings</h1>
+        <p className="mt-1 text-sm/relaxed text-white/80">
+          Manage members and invites for your household.
+        </p>
+        <div className="mt-3 text-xs text-white/80">
+          Household:&nbsp;<span className="font-mono">{householdId || '—'}</span>
+        </div>
+      </section>
 
-        {/* Invite panel (handles creation + email sending and shows accept link) */}
-        <section className="rounded-xl border border-gray-800/30 bg-gray-900/30 p-4">
-          <h2 className="text-lg font-semibold mb-3">Invite a member</h2>
-          <p className="text-sm text-gray-400 mb-3">
-            Send an email invite or share the link so your partner can join this household and access Finances & Shopping.
+      <main className="mx-4 sm:mx-6 my-6 grid gap-6">
+        {/* Invite */}
+        <section className="rounded-3xl bg-white shadow-sm border border-black/5 p-4 sm:p-6">
+          <h2 className="text-lg font-semibold mb-2 text-gray-900">Invite a member</h2>
+          <p className="text-sm text-gray-600 mb-4">
+            Invite your partner to access the same Finances & Shopping data.
           </p>
           <InvitePanel />
         </section>
 
-        {/* Pending invites list with actions */}
+        {/* Pending invites */}
         <PendingInvites householdId={householdId} />
       </main>
     </Layout>
@@ -120,89 +106,58 @@ function PendingInvites({ householdId }: { householdId: string }) {
     }
   }
 
-  useEffect(() => {
-    if (!householdId) return;
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [householdId]);
+  useEffect(() => { if (householdId) load(); }, [householdId]);
 
   async function onResend(id: string) {
     const r = await fetch(`/api/household/invites/${id}/resend`, { method: 'POST' });
-    if (!r.ok) {
-      const t = await r.text();
-      alert(`Resend failed: ${t}`);
-    } else {
-      alert('Resent ✅');
-    }
+    if (!r.ok) alert(`Resend failed: ${await r.text()}`); else alert('Resent ✅');
   }
 
   async function onRevoke(id: string) {
     if (!confirm('Revoke this invite?')) return;
     const r = await fetch(`/api/household/invites/${id}/revoke`, { method: 'POST' });
-    if (!r.ok) {
-      const t = await r.text();
-      alert(`Revoke failed: ${t}`);
-    } else {
-      setInvites(prev => prev.filter(v => v.id !== id));
-    }
-  }
-
-  if (loading) {
-    return (
-      <section className="rounded-xl border border-gray-800/30 bg-gray-900/30 p-4">
-        <h2 className="text-lg font-semibold mb-3">Pending invites</h2>
-        <div className="text-sm text-gray-400">Loading…</div>
-      </section>
-    );
-  }
-
-  if (err) {
-    return (
-      <section className="rounded-xl border border-gray-800/30 bg-gray-900/30 p-4">
-        <h2 className="text-lg font-semibold mb-3">Pending invites</h2>
-        <div className="text-sm text-red-400">{err}</div>
-      </section>
-    );
+    if (!r.ok) alert(`Revoke failed: ${await r.text()}`);
+    else setInvites(prev => prev.filter(v => v.id !== id));
   }
 
   return (
-    <section className="rounded-xl border border-gray-800/30 bg-gray-900/30 p-4">
-      <h2 className="text-lg font-semibold mb-3">Pending invites</h2>
+    <section className="rounded-3xl bg-white shadow-sm border border-black/5 p-4 sm:p-6">
+      <h2 className="text-lg font-semibold mb-3 text-gray-900">Pending invites</h2>
 
-      {invites.length === 0 ? (
-        <div className="text-sm text-gray-400">No pending invites.</div>
+      {loading ? (
+        <div className="text-sm text-gray-500">Loading…</div>
+      ) : err ? (
+        <div className="text-sm text-red-600">{err}</div>
+      ) : invites.length === 0 ? (
+        <div className="text-sm text-gray-500">No pending invites.</div>
       ) : (
         <ul className="space-y-3">
           {invites.map(inv => (
             <li
               key={inv.id}
-              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-gray-800/50 bg-black/20 p-3"
+              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-2xl border border-gray-200 bg-gray-50 p-3"
             >
               <div className="min-w-0">
-                <div className="text-sm text-gray-200 truncate">
-                  {inv.email || <span className="italic text-gray-400">Link-only invite</span>}
+                <div className="text-sm text-gray-900 truncate">
+                  {inv.email || <span className="italic text-gray-600">Link-only invite</span>}
                 </div>
-                <div className="text-xs text-gray-500">
+                <div className="text-xs text-gray-600">
                   Role: {inv.role.toLowerCase()} • Expires:&nbsp;
                   {new Date(inv.expiresAt).toLocaleString()}
                 </div>
               </div>
-
               <div className="flex items-center gap-2">
-                {/* Copy accept link (we can reconstruct from token only in dev; better is to call create to get URL) */}
-                {/* Fallback: ask user to use the link from creation panel; for pending list we just show actions */}
                 {inv.email && (
                   <button
-                    className="rounded border border-gray-700 px-2 py-1 text-xs hover:bg-gray-800"
                     onClick={() => onResend(inv.id)}
-                    title="Resend email"
+                    className="rounded-xl border border-gray-300 bg-white px-3 py-1.5 text-xs hover:bg-gray-50"
                   >
                     Resend
                   </button>
                 )}
                 <button
-                  className="rounded border border-gray-700 px-2 py-1 text-xs text-red-300 hover:bg-red-950/30"
                   onClick={() => onRevoke(inv.id)}
+                  className="rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700 hover:bg-red-100"
                 >
                   Revoke
                 </button>
@@ -214,7 +169,7 @@ function PendingInvites({ householdId }: { householdId: string }) {
 
       <div className="mt-3">
         <button
-          className="rounded border border-gray-700 px-3 py-1 text-xs hover:bg-gray-800"
+          className="rounded-xl border border-gray-300 bg-white px-3 py-1.5 text-xs hover:bg-gray-50"
           onClick={load}
         >
           Refresh
