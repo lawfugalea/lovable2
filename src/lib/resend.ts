@@ -10,22 +10,32 @@ export async function sendInviteEmail(opts: {
   householdName: string;
   invitedByName?: string | null;
 }) {
-  if (!resend) throw new Error('RESEND_API_KEY not configured');
+  if (!resend) {
+    return { ok: false, error: 'RESEND_API_KEY not configured' as const };
+  }
   const from = process.env.INVITES_FROM || 'Houseflow <no-reply@galeahub.online>';
 
   const subject = `You're invited to ${opts.householdName} on Houseflow`;
   const text = [
     opts.invitedByName ? `${opts.invitedByName} invited you to join their household.` : `You’ve been invited to join a household.`,
     '',
-    `Click the link to accept: ${opts.acceptUrl}`,
+    `Accept the invite: ${opts.acceptUrl}`,
     '',
     `If you weren’t expecting this, you can ignore this email.`,
   ].join('\n');
 
-  await resend.emails.send({
-    from,
-    to: opts.to,
-    subject,
-    text,
-  });
+  try {
+    const resp = await resend.emails.send({
+      from,
+      to: opts.to,
+      subject,
+      text,
+    });
+    if ((resp as any)?.error) {
+      return { ok: false, error: String((resp as any).error) };
+    }
+    return { ok: true, id: (resp as any)?.id ?? null };
+  } catch (e: any) {
+    return { ok: false, error: e?.message || 'Unknown Resend error' };
+  }
 }

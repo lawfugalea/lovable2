@@ -54,30 +54,31 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const acceptUrl = acceptUrlForToken(invite.token);
 
       // Optional email
-      if (email) {
-        try {
-          const hh = await prisma.household.findUnique({ where: { id: householdId } });
-          await sendInviteEmail({
-            to: email,
-            acceptUrl,
-            householdName: hh?.name || 'your household',
-            invitedByName: user.name,
-          });
-        } catch (e) {
-          // If email fails, the link is still valid; return link to UI
-          console.error('Invite email send failed:', e);
-        }
-      }
+     
 
-      return json(res, 201, {
-        id: invite.id,
-        token: process.env.NODE_ENV === 'development' ? invite.token : undefined, // don’t leak token in prod
-        acceptUrl,
-        expiresAt,
-        status: invite.status,
-        email: invite.email,
-        role: invite.role,
-      });
+let emailStatus: { ok: boolean; error?: string } | undefined;
+
+if (email) {
+  const hh = await prisma.household.findUnique({ where: { id: householdId } });
+  const result = await sendInviteEmail({
+    to: email,
+    acceptUrl,
+    householdName: hh?.name || 'your household',
+    invitedByName: user.name,
+  });
+  emailStatus = result.ok ? { ok: true } : { ok: false, error: result.error };
+}
+
+return json(res, 201, {
+  id: invite.id,
+  // don’t leak token in prod; acceptUrl is safe to show
+  acceptUrl,
+  expiresAt,
+  status: invite.status,
+  email: invite.email,
+  role: invite.role,
+  emailStatus, // <-- NEW: see if sending worked
+});
     }
 
     res.setHeader('Allow', 'GET, POST');

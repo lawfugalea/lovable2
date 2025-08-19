@@ -29,6 +29,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       invitedByName: user.name,
     });
 
+    const result = await sendInviteEmail({
+  to: invite.email,
+  acceptUrl,
+  householdName: hh?.name || 'your household',
+  invitedByName: user.name,
+});
+
+return res.status(result.ok ? 200 : 500).json(result.ok ? { ok: true } : { ok: false, error: result.error });
+
     return res.status(200).json({ ok: true });
   } catch (e: any) {
     return res.status(e?.status || 500).send(e?.message || 'Server error');
