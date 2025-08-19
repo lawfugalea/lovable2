@@ -1,53 +1,47 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { getToken } from 'next-auth/jwt';
 import { prisma } from '@/lib/prisma';
-import type { Prisma } from '@prisma/client';
+import { ensureMember } from '@/lib/auth-helpers';
 
-const secret = process.env.NEXTAUTH_SECRET!;
+const SECRET = process.env.NEXTAUTH_SECRET!;
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  const token = await getToken({ req, secret });
-  if (!token?.id) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  const token = await getToken({ req, secret: SECRET });
+  if (!token || !token.sub) return res.status(401).send('Unauthorized');
 
-  const { householdId, page } =
-    (req.method === 'GET' ? req.query : req.body) as { householdId?: string; page?: string };
+  const { method } = req;
 
-  const _householdId = (householdId ?? '').toString();
-  const _page = (page ?? '').toString();
+  if (method === 'GET') {
+    const { householdId, page } = req.query as { householdId?: string; page?: string };
+    if (!householdId || !page) return res.status(400).send('householdId and page are required');
 
-  if (!_householdId || !_page) return res.status(400).json({ ok: false, error: 'householdId and page are required' });
+    // ✅ Only members can read this household’s state
+    await ensureMember(token.sub as string, householdId);
 
-  try {
-    if (req.method === 'GET') {
-      const row = await prisma.pageState.findUnique({
-        where: { householdId_page: { householdId: _householdId, page: _page } },
-      });
-      return res.status(200).json({ ok: true, data: row?.data ?? null, updatedAt: row?.updatedAt ?? null });
-    }
-
-    if (req.method === 'PUT') {
-      // ensure the body data is a valid JSON value for Prisma
-      const incoming = (req.body?.data ?? null) as unknown;
-      const data = incoming as Prisma.InputJsonValue;
-
-      const saved = await prisma.pageState.upsert({
-        where: { householdId_page: { householdId: _householdId, page: _page } },
-        create: {
-          householdId: _householdId,
-          page: _page,
-          data,
-          updatedBy: token.id as string,
-        },
-        update: {
-          data,
-          updatedBy: token.id as string,
-        },
-      });
-      return res.status(200).json({ ok: true, data: saved.data, updatedAt: saved.updatedAt });
-    }
-
-    return res.status(405).json({ ok: false, error: 'Method not allowed' });
-  } catch {
-    return res.status(500).json({ ok: false, error: 'Server error' });
+    const row = await prisma.pageState.findUnique({
+      where: { householdId_page: { householdId, page } },
+    });
+    if (!row) return res.status(404).send('Not found');
+    return res.status(200).json({ id: row.id, data: row.data, updatedAt: row.updatedAt, updatedBy: row.updatedBy });
   }
+
+  if (method === 'PUT') {
+    const { householdId, page, data } = req.body || {};
+    if (!householdId || !page) return res.status(400).send('householdId and page are required');
+
+    // ✅ Only members can write this household’s state
+    await ensureMember(token.sub as string, householdId);
+
+    const updatedBy = (token.sub as string) || (token.email as string) || undefined;
+    const row = await prisma.pageState.upsert({
+      where: { householdId_page: { householdId, page } },
+      update: { data, updatedBy },
+      create: { householdId, page, data, updatedBy },
+      select: { id: true, updatedAt: true, updatedBy: true },
+    });
+    return res.status(200).json(row);
+  }
+
+  res.setHeader('Allow', 'GET, PUT');
+  return res.status(405).send('Method Not Allowed');
 }
