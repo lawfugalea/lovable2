@@ -7,7 +7,7 @@ import { authOptions } from '@/pages/api/auth/[...nextauth]';
 import type { InviteStatus, MemberRole } from '@prisma/client';
 import { sendInviteEmail } from '@/lib/mailer';
 
-// --- helpers (resolve real user; then require membership/owner) ---
+// --- helpers (resolve user; enforce membership/owner) ---
 async function resolveUserId(req: NextApiRequest, res: NextApiResponse): Promise<string | null> {
   const sess = (await getServerSession(req, res, authOptions as any)) as any;
   const sid = sess?.user?.id as string | undefined;
@@ -89,7 +89,7 @@ async function listInvites(req: NextApiRequest, res: NextApiResponse) {
 }
 
 function makeAcceptUrl(req: NextApiRequest, token: string) {
-  // Prefer env base to keep link domain aligned with sender domain
+  // Prefer env base to align link domain with sender domain
   const base = (process.env.INVITES_BASE_URL || '').replace(/\/$/, '');
   if (base) return `${base}/api/invites/accept?token=${encodeURIComponent(token)}`;
   const proto = (req.headers['x-forwarded-proto'] as string) || 'http';

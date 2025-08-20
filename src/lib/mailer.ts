@@ -13,7 +13,6 @@ type SendInviteArgs = {
   householdName?: string | null;
 };
 
-// If you ever change domains, update this constant (or make it an env var).
 const REQUIRED_DOMAIN = 'galeahub.online';
 
 export async function sendInviteEmail({
@@ -23,14 +22,12 @@ export async function sendInviteEmail({
   householdName,
 }: SendInviteArgs): Promise<MailResult> {
   const apiKey = process.env.RESEND_API_KEY;
-  // Prefer INVITES_FROM; fall back to MAIL_FROM
   const fromHeader = (process.env.INVITES_FROM || process.env.MAIL_FROM || '').trim();
   const replyTo = (process.env.INVITES_REPLY_TO || '').trim();
 
   if (!to) return { ok: false, error: 'Missing recipient email', fromUsed: fromHeader, to: '' };
   if (!apiKey) return { ok: false, error: 'RESEND_API_KEY not set', fromUsed: fromHeader, to };
 
-  // Validate sender is like "Name <no-reply@galeahub.online>" or "no-reply@galeahub.online"
   const fromEmail = extractEmail(fromHeader);
   if (!fromHeader || !fromEmail) {
     return {
@@ -67,7 +64,7 @@ export async function sendInviteEmail({
       )}</b> on Houseflow.</p>
       <p style="margin:0 0 16px">Click the button below to accept:</p>
       <p style="margin:0 0 24px">
-        <a href="${acceptUrl}" style="background:#a21caf;color:#fff;text-decoration:none;padding:10px 14px;border-radius:10px;display:inline-block;border-radius:12px">
+        <a href="${acceptUrl}" style="background:#a21caf;color:#fff;text-decoration:none;padding:10px 14px;border-radius:12px;display:inline-block">
           Accept invite
         </a>
       </p>
@@ -107,7 +104,6 @@ export async function sendInviteEmail({
       return { ok: false, error: `Resend ${r.status}: ${msg}`, fromUsed: fromHeader, to };
     }
 
-    // Resend returns { id: "..." } on success
     const providerId = typeof body === 'object' ? body?.id : undefined;
     return { ok: true, providerId, fromUsed: fromHeader, to };
   } catch (e: any) {
@@ -116,7 +112,6 @@ export async function sendInviteEmail({
 }
 
 function extractEmail(fromHeader: string): string | null {
-  // Accept "Name <email@domain>" or "email@domain"
   const angle = /<([^>]+)>/.exec(fromHeader);
   if (angle && angle[1]) return angle[1].trim();
   if (/^[^@\s]+@[^@\s]+$/.test(fromHeader)) return fromHeader;

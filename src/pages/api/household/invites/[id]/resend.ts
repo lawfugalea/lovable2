@@ -5,7 +5,6 @@ import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/pages/api/auth/[...nextauth]';
 import { sendInviteEmail } from '@/lib/mailer';
 
-// helpers
 async function resolveUserId(req: NextApiRequest, res: NextApiResponse): Promise<string | null> {
   const sess = (await getServerSession(req, res, authOptions as any)) as any;
   const sid = sess?.user?.id as string | undefined;
@@ -16,6 +15,7 @@ async function resolveUserId(req: NextApiRequest, res: NextApiResponse): Promise
   res.status(401).json({ error: 'User for session not found. Please sign out and sign in again.' });
   return null;
 }
+
 async function requireMembershipIn(req: NextApiRequest, res: NextApiResponse, householdId: string, ownerOnly = false): Promise<boolean> {
   const userId = await resolveUserId(req, res);
   if (!userId) return false;
@@ -24,6 +24,7 @@ async function requireMembershipIn(req: NextApiRequest, res: NextApiResponse, ho
   if (ownerOnly && m.role !== 'OWNER') { res.status(403).json({ error: 'Forbidden: owner role required' }); return false; }
   return true;
 }
+
 function makeAcceptUrl(req: NextApiRequest, token: string) {
   const base = (process.env.INVITES_BASE_URL || '').replace(/\/$/, '');
   if (base) return `${base}/api/invites/accept?token=${encodeURIComponent(token)}`;
