@@ -1,52 +1,54 @@
-// src/pages/api/invites/accept.ts
-import type { NextApiRequest, NextApiResponse } from 'next';
-import { prisma } from '@/lib/prisma';
-import { getServerSession } from 'next-auth/next';
-import { authOptions } from '@/pages/api/auth/[...nextauth]';
-import type { InviteStatus, MemberRole } from '@prisma/client';
+// src/pages/invites/accept.tsx
+import { useRouter } from 'next/router';
+import { useEffect } from 'react';
+import Head from 'next/head';
+import Link from 'next/link';
 
-async function resolveUserId(req: NextApiRequest, res: NextApiResponse): Promise<string | null> {
-  const sess = (await getServerSession(req, res, authOptions as any)) as any;
-  const sid = sess?.user?.id as string | undefined;
-  const semail = (sess?.user?.email as string | undefined)?.toLowerCase();
-  if (!sid && !semail) { res.status(401).json({ error: 'Sign in required' }); return null; }
-  if (sid) { const u = await prisma.user.findUnique({ where: { id: sid }, select: { id: true } }); if (u) return u.id; }
-  if (semail) { const u = await prisma.user.findUnique({ where: { email: semail }, select: { id: true } }); if (u) return u.id; }
-  res.status(401).json({ error: 'User for session not found. Please sign out and sign in again.' });
-  return null;
-}
+export default function AcceptInvitePage() {
+  const router = useRouter();
+  const { token } = router.query;
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (req.method !== 'GET') { res.setHeader('Allow', ['GET']); return res.status(405).end('Method Not Allowed'); }
+  // Client-side redirect so this page can be statically exported
+  useEffect(() => {
+    if (typeof token === 'string' && token.trim()) {
+      const url = `/api/invites/accept?token=${encodeURIComponent(token)}`;
+      // Use replace() so the invite page doesn't stick in history
+      window.location.replace(url);
+    }
+  }, [token]);
 
-  const { token } = req.query as { token?: string };
-  if (!token) return res.status(400).json({ error: 'Missing token' });
+  return (
+    <>
+      <Head><title>Invite – Houseflow</title></Head>
 
-  const userId = await resolveUserId(req, res);
-  if (!userId) return;
-
-  const invite = await prisma.invite.findFirst({
-    where: { token },
-    select: { id: true, householdId: true, role: true, status: true, expiresAt: true },
-  });
-  if (!invite) return res.status(404).json({ error: 'Invite not found' });
-  if (invite.status !== 'PENDING') return res.status(400).json({ error: 'Invite is not pending' });
-  if (invite.expiresAt.getTime() < Date.now()) return res.status(400).json({ error: 'Invite has expired' });
-
-  const existing = await prisma.membership.findFirst({
-    where: { userId, householdId: invite.householdId },
-    select: { id: true },
-  });
-  if (!existing) {
-    await prisma.membership.create({
-      data: { userId, householdId: invite.householdId, role: 'MEMBER' as MemberRole },
-    });
-  }
-
-  await prisma.invite.update({
-    where: { id: invite.id },
-    data: { status: 'ACCEPTED' as InviteStatus, acceptedById: userId, acceptedAt: new Date() },
-  });
-
-  return res.status(200).json({ ok: true, householdId: invite.householdId });
+      <main className="min-h-screen flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl border border-black/5 bg-white shadow p-6">
+          {typeof token === 'string' && token.trim() ? (
+            <>
+              <h1 className="text-lg font-semibold mb-2">Accepting your invite…</h1>
+              <p className="text-sm text-gray-600">
+                Redirecting to complete the invite. If nothing happens,&nbsp;
+                <a
+                  href={`/api/invites/accept?token=${encodeURIComponent(String(token))}`}
+                  className="text-fuchsia-600 underline"
+                >
+                  click here
+                </a>.
+              </p>
+            </>
+          ) : (
+            <>
+              <h1 className="text-lg font-semibold mb-2">Invite</h1>
+              <p className="text-sm text-gray-600 mb-3">
+                This link is missing a token. Please use the invite link from your email.
+              </p>
+              <Link href="/settings" className="text-sm text-fuchsia-600 underline">
+                Go to Settings
+              </Link>
+            </>
+          )}
+        </div>
+      </main>
+    </>
+  );
 }
