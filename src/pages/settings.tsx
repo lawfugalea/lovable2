@@ -1,7 +1,7 @@
 import Head from 'next/head';
 import Layout from '../components/Layout';
 import { useEffect, useState } from 'react';
-import { useSession } from 'next-auth/react';
+import { useSession, signOut } from 'next-auth/react';
 import InvitePanel from '@/components/InvitePanel';
 
 type InviteItem = {
@@ -29,8 +29,11 @@ export default function SettingsPage() {
       if (sessHid) { if (mounted) setHouseholdId(sessHid); setLoadingHid(false); return; }
       try {
         const r = await fetch('/api/household/create-default', { method: 'POST' });
-        const j = await r.json();
-        if (mounted) setHouseholdId(j?.householdId || '');
+        // Be tolerant if server ever returns non-JSON (e.g., an HTML error)
+        const ct = r.headers.get('content-type') || '';
+        const body = ct.includes('application/json') ? await r.json() : await r.text();
+        const newHid = (body as any)?.householdId as string | undefined;
+        if (mounted) setHouseholdId(newHid || '');
       } finally {
         if (mounted) setLoadingHid(false);
       }
@@ -58,12 +61,22 @@ export default function SettingsPage() {
     <Layout>
       <Head><title>Household Settings – Houseflow</title></Head>
 
-      {/* Gradient header to match Finances */}
+      {/* Gradient header (now with a Sign out button) */}
       <section className="mx-4 sm:mx-6 mt-4 rounded-3xl bg-gradient-to-r from-fuchsia-600 to-purple-500 text-white p-6 sm:p-7 shadow">
-        <h1 className="text-xl sm:text-2xl font-semibold">Household Settings</h1>
-        <p className="mt-1 text-sm/relaxed text-white/80">
-          Manage members and invites for your household.
-        </p>
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-semibold">Household Settings</h1>
+            <p className="mt-1 text-sm/relaxed text-white/80">
+              Manage members and invites for your household.
+            </p>
+          </div>
+          <button
+            onClick={() => signOut({ callbackUrl: '/' })}
+            className="rounded-xl border border-white/30 bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20 shadow-sm"
+          >
+            Sign out
+          </button>
+        </div>
         <div className="mt-3 text-xs text-white/80">
           Household:&nbsp;<span className="font-mono">{householdId || '—'}</span>
         </div>
@@ -96,9 +109,10 @@ function PendingInvites({ householdId }: { householdId: string }) {
     setErr(null);
     try {
       const r = await fetch(`/api/household/invites?householdId=${encodeURIComponent(householdId)}`);
-      if (!r.ok) throw new Error(await r.text());
-      const j = await r.json();
-      setInvites(j.invites || []);
+      const ct = r.headers.get('content-type') || '';
+      const data = ct.includes('application/json') ? await r.json() : await r.text();
+      if (!r.ok) throw new Error(typeof data === 'string' ? data : data?.error || 'Failed to load invites');
+      setInvites((data as any).invites || []);
     } catch (e: any) {
       setErr(e?.message || 'Failed to load invites');
     } finally {

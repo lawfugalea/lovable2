@@ -42,30 +42,39 @@ export default function InvitePanel() {
     return () => { mounted = false; };
   }, [status, session]);
 
-  async function onInviteClick() {
-    setSubmitting(true);
-    setError(null);
-    setResult(null);
-    try {
-      const r = await fetch('/api/household/invites', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ householdId, email: email.trim().toLowerCase(), role: 'MEMBER' }),
-      });
-      const text = await r.text();
-      if (!r.ok) throw new Error(text || `Invite failed (${r.status})`);
-      const json = JSON.parse(text) as CreateInviteResponse;
-      setResult(json);
-      if (json.emailStatus && !json.emailStatus.ok) {
-        setError(`Email didn’t send: ${json.emailStatus.error || 'unknown error'}`);
-      }
-      setEmail('');
-    } catch (e: any) {
-      setError(e?.message || 'Invite failed');
-    } finally {
-      setSubmitting(false);
+async function onInviteClick() {
+  setSubmitting(true);
+  setError(null);
+  setResult(null);
+  try {
+    const r = await fetch('/api/household/invites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ householdId, email: email.trim().toLowerCase(), role: 'MEMBER' }),
+    });
+
+    // Be robust if the server ever returns plain text (e.g., "Unauthorized")
+    const ct = r.headers.get('content-type') || '';
+    const data = ct.includes('application/json') ? await r.json() : await r.text();
+
+    if (!r.ok) {
+      const msg = typeof data === 'string' ? data : data?.error || `Invite failed (${r.status})`;
+      throw new Error(msg);
     }
+
+    const json = data as any;
+    setResult(json);
+    if (json.emailStatus && !json.emailStatus.ok) {
+      setError(`Email didn’t send: ${json.emailStatus.error || 'unknown error'}`);
+    }
+    setEmail('');
+  } catch (e: any) {
+    setError(e?.message || 'Invite failed');
+  } finally {
+    setSubmitting(false);
   }
+}
+
 
   return (
     <div className="rounded-2xl border border-white/15 bg-white/60 backdrop-blur p-4 sm:p-5 shadow-sm">
