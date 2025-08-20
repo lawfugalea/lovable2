@@ -2,15 +2,8 @@
 const nextConfig = {
   reactStrictMode: true,
   swcMinify: true,
-
-  // IMPORTANT: Do NOT use static export. We need SSR & API routes on Vercel.
-  // Remove any `output: 'export'` or `next export` usage.
-  // output: 'export', // ❌ remove if present
-
-  // Keep the Pages Router; no app/ directory migration.
-  experimental: {
-    // nothing required here for our setup
-  },
+  // DO NOT enable static export. We rely on SSR + API routes on Vercel.
+  // output: 'export', // ❌ make sure this line does not exist
 };
 
 module.exports = nextConfig;
