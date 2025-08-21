@@ -1,9 +1,15 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  reactStrictMode: true,
-  swcMinify: true,
-  // DO NOT enable static export. We rely on SSR + API routes on Vercel.
-  // output: 'export', // ❌ make sure this line does not exist
+  // Map old email links (/api/invites/accept) to the page route (/invites/accept)
+  async redirects() {
+    return [
+      {
+        source: '/api/invites/accept',
+        destination: '/invites/accept',
+        permanent: false, // sends 307
+      },
+    ];
+  },
 };
 
 module.exports = nextConfig;
