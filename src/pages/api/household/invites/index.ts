@@ -88,14 +88,24 @@ async function listInvites(req: NextApiRequest, res: NextApiResponse) {
   return res.status(200).json({ invites });
 }
 
-function makeAcceptUrl(req: NextApiRequest, token: string) {
-  // Prefer env base to align link domain with sender domain
-  const base = (process.env.INVITES_BASE_URL || '').replace(/\/$/, '');
-  if (base) return `${base}/api/invites/accept?token=${encodeURIComponent(token)}`;
+// ---- URL helpers ----
+function getBaseUrl(req: NextApiRequest) {
+  // Prefer explicit env; supports either APP_BASE_URL or legacy INVITES_BASE_URL
+  const envBase =
+    (process.env.APP_BASE_URL || process.env.INVITES_BASE_URL || '').replace(/\/$/, '');
+  if (envBase) return envBase;
+
   const proto = (req.headers['x-forwarded-proto'] as string) || 'http';
   const host = (req.headers['host'] as string) || 'localhost:3000';
-  return `${proto}://${host}/api/invites/accept?token=${encodeURIComponent(token)}`;
+  return `${proto}://${host}`;
 }
+
+function makeAcceptUrl(req: NextApiRequest, token: string) {
+  // 🔁 IMPORTANT: use the *page* route (not /api)
+  const base = getBaseUrl(req);
+  return `${base}/invites/accept?token=${encodeURIComponent(token)}`;
+}
+// ----------------------
 
 async function createInvite(req: NextApiRequest, res: NextApiResponse) {
   const { householdId, email, role } = (req.body || {}) as {
@@ -137,7 +147,9 @@ async function createInvite(req: NextApiRequest, res: NextApiResponse) {
 
   let emailStatus:
     | { ok: boolean; error?: string; from?: string; to?: string; id?: string }
-    | undefined = undefined;
+    | undefined;
+
+  const acceptUrl = makeAcceptUrl(req, invite.token);
 
   if (invite.email) {
     const inviter = await prisma.user.findUnique({
@@ -149,7 +161,6 @@ async function createInvite(req: NextApiRequest, res: NextApiResponse) {
       select: { name: true },
     });
 
-    const acceptUrl = makeAcceptUrl(req, invite.token);
     const r = await sendInviteEmail({
       to: invite.email,
       acceptUrl,
@@ -164,7 +175,7 @@ async function createInvite(req: NextApiRequest, res: NextApiResponse) {
 
   return res.status(200).json({
     id: invite.id,
-    acceptUrl: makeAcceptUrl(req, invite.token),
+    acceptUrl, // return the page URL
     expiresAt: invite.expiresAt.toISOString(),
     status: invite.status,
     email: invite.email,
