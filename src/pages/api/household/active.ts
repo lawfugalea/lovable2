@@ -1,11 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth/next';
-import { authOptions } from '@/pages/api/auth/[...nextauth]';
-
-const COOKIE = 'hf_active_hid';
-const cookieFor = (hid: string) =>
-  `${COOKIE}=${encodeURIComponent(hid)}; Path=/; Max-Age=${60 * 60 * 24 * 90}; SameSite=Lax; HttpOnly`;
+import { authOptions } from '../auth/[...nextauth]';
+import { prisma } from '@/lib/prisma';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const sess = (await getServerSession(req, res, authOptions as any)) as any;
@@ -13,30 +9,52 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   if (req.method === 'GET') {
-    const hid = (req.cookies?.[COOKIE] as string | undefined) || '';
-    if (hid) {
-      const m = await prisma.membership.findFirst({ where: { userId, householdId: hid }, select: { id: true } });
-      if (m) return res.status(200).json({ householdId: hid });
-      // fall through if cookie exists but not valid anymore
+    // 1) If user has a stored active household, use it if membership still valid
+    const u = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { activeHouseholdId: true },
+    });
+
+    if (u?.activeHouseholdId) {
+      const valid = await prisma.membership.findFirst({
+        where: { userId, householdId: u.activeHouseholdId },
+        select: { id: true },
+      });
+      if (valid) return res.status(200).json({ householdId: u.activeHouseholdId });
     }
-    // fallback to earliest membership (do not create anything here)
-    const earliest = await prisma.membership.findFirst({
+
+    // 2) Fallback: use most-recent membership (global default)
+    const latest = await prisma.membership.findFirst({
       where: { userId },
       select: { householdId: true },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { createdAt: 'desc' }, // latest joined
     });
-    if (!earliest) return res.status(404).json({ error: 'No household' });
-    // set cookie for convenience
-    res.setHeader('Set-Cookie', cookieFor(earliest.householdId));
-    return res.status(200).json({ householdId: earliest.householdId });
+    if (!latest) return res.status(404).json({ error: 'No household' });
+
+    // Persist fallback to user for next time (global)
+    await prisma.user.update({
+      where: { id: userId },
+      data: { activeHouseholdId: latest.householdId },
+    });
+
+    return res.status(200).json({ householdId: latest.householdId });
   }
 
   if (req.method === 'POST') {
     const householdId = (req.body?.householdId as string | undefined) || '';
     if (!householdId) return res.status(400).json({ error: 'Missing householdId' });
-    const m = await prisma.membership.findFirst({ where: { userId, householdId }, select: { id: true } });
+
+    const m = await prisma.membership.findFirst({
+      where: { userId, householdId },
+      select: { id: true },
+    });
     if (!m) return res.status(403).json({ error: 'Forbidden: not a member' });
-    res.setHeader('Set-Cookie', cookieFor(householdId));
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: { activeHouseholdId: householdId },
+    });
+
     return res.status(200).json({ ok: true, householdId });
   }
 

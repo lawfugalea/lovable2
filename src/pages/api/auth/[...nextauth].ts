@@ -39,23 +39,24 @@ export const authOptions: NextAuthOptions = {
     }),
   ],
   callbacks: {
-    async jwt({ token, user }) {
-      // On login, persist user.id and email into the token
-      if (user) {
-        token.id = (user as any).id;
-        token.email = user.email;
-        token.name = user.name;
-      }
-      return token;
-    },
-    async session({ session, token }) {
-      // Expose id/email/name on session.user
-      if (session.user && token) {
-        session.user.id = token.id as string;
-        session.user.email = token.email as string;
-        session.user.name = (token.name as string) ?? session.user.email ?? '';
-      }
-      return session;
+      async jwt({ token, user }) {
+    if (user) { token.id = (user as any).id; token.email = user.email; token.name = user.name; }
+    // Load activeHouseholdId on login
+    if (token?.id) {
+      const u = await prisma.user.findUnique({ where: { id: token.id as string }, select: { activeHouseholdId: true } });
+      (token as any).activeHouseholdId = u?.activeHouseholdId ?? null;
+    }
+    return token;
+  },
+  async session({ session, token }) {
+    if (session.user && token) {
+      (session.user as any).id = token.id as string;
+      session.user.email = token.email as string;
+      session.user.name = (token.name as string) ?? session.user.email ?? '';
+      // expose active
+      (session.user as any).activeHouseholdId = (token as any).activeHouseholdId ?? null;
+    }
+    return session;
     },
   },
 };

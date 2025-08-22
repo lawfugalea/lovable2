@@ -42,16 +42,11 @@ export const getServerSideProps: GetServerSideProps<Props> = async (ctx) => {
   }
 
   // 4) Mark invite accepted
-  await prisma.invite.update({
-    where: { id: invite.id },
-    data: { status: 'ACCEPTED', acceptedAt: new Date(), acceptedById: userId },
-  });
+  await prisma.user.update({
+  where: { id: userId },
+  data: { activeHouseholdId: invite.householdId },
+});
 
-  // 5) Set active household cookie (90 days)
-  ctx.res.setHeader(
-    'Set-Cookie',
-    `hf_active_hid=${encodeURIComponent(invite.householdId)}; Path=/; Max-Age=${60 * 60 * 24 * 90}; SameSite=Lax; HttpOnly`
-  );
 
   // 6) Redirect to Settings with banner
   return {

@@ -1,7 +1,8 @@
+// src/pages/api/household/create-default.ts
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth/next';
-import { authOptions } from '@/pages/api/auth/[...nextauth]';
+import { authOptions } from '../auth/[...nextauth]';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -19,22 +20,22 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   // 2) Resolve the *actual* user row (id first, then email fallback)
-  let user = null as null | { id: string; name: string | null; email: string };
+  //    Include activeHouseholdId so we can set a fallback if needed.
+  let user = null as null | { id: string; name: string | null; email: string; activeHouseholdId: string | null };
   if (sessionId) {
     user = await prisma.user.findUnique({
       where: { id: sessionId },
-      select: { id: true, name: true, email: true },
+      select: { id: true, name: true, email: true, activeHouseholdId: true },
     });
   }
   if (!user && sessionEmail) {
     user = await prisma.user.findUnique({
       where: { email: sessionEmail },
-      select: { id: true, name: true, email: true },
+      select: { id: true, name: true, email: true, activeHouseholdId: true },
     });
   }
 
   if (!user) {
-    // Session exists but user row not found — ask client to re-authenticate
     return res.status(401).json({ error: 'User not found for session. Please sign out and sign in again.' });
   }
 
@@ -44,7 +45,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     select: { householdId: true },
     orderBy: { createdAt: 'asc' },
   });
+
   if (existing) {
+    // If they don't have an active household set yet, set this one as active.
+    if (!user.activeHouseholdId) {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { activeHouseholdId: existing.householdId },
+      });
+    }
     return res.status(200).json({ householdId: existing.householdId });
   }
 
@@ -58,15 +67,22 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         data: { name: defaultName, ownerId: user!.id },
         select: { id: true },
       });
+
       await tx.membership.create({
         data: { userId: user!.id, householdId: h.id, role: 'OWNER' },
       });
+
+      // NEW: set this newly created household as the user's active household
+      await tx.user.update({
+        where: { id: user!.id },
+        data: { activeHouseholdId: h.id },
+      });
+
       return h;
     });
 
     return res.status(200).json({ householdId: household.id });
   } catch (e: any) {
-    // Surface a clean JSON error (don’t leak HTML)
     return res.status(500).json({ error: 'Failed to create default household', detail: e?.message || String(e) });
   }
 }

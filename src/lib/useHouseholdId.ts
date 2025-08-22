@@ -13,35 +13,23 @@ export function useHouseholdId() {
         const hid = qs.get('hid');
 
         if (hid) {
-          // if a hid is provided in the URL, make it active and use it
-          await fetch('/api/household/active', {
+          // Persist as active globally
+          const r = await fetch('/api/household/active', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
             body: JSON.stringify({ householdId: hid }),
           });
+          if (!r.ok) throw new Error(await r.text());
           if (!cancelled) { setHouseholdId(hid); setLoading(false); }
           return;
         }
 
-        // otherwise, ask server which household is active (cookie or earliest membership)
-        const r = await fetch('/api/household/active', { credentials: 'include' });
-        if (r.ok) {
-          const j = await r.json();
-          if (!cancelled) { setHouseholdId(j.householdId || ''); setLoading(false); }
-          return;
-        }
-
-        // last resort: create a default household (owner) for this user
-        const r2 = await fetch('/api/household/create-default', { method: 'POST', credentials: 'include' });
-        const j2 = await r2.json();
-        await fetch('/api/household/active', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ householdId: j2.householdId }),
-        });
-        if (!cancelled) { setHouseholdId(j2.householdId || ''); setLoading(false); }
+        // Get active (DB-stored) or latest membership
+        const g = await fetch('/api/household/active', { credentials: 'include' });
+        if (!g.ok) throw new Error(await g.text());
+        const j = await g.json();
+        if (!cancelled) { setHouseholdId(j.householdId || ''); setLoading(false); }
       } catch (e: any) {
         if (!cancelled) { setError(e?.message || 'Failed to resolve household'); setLoading(false); }
       }
@@ -51,5 +39,3 @@ export function useHouseholdId() {
 
   return { householdId, loading, error };
 }
-
-export default useHouseholdId;
