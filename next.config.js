@@ -1,9 +1,10 @@
+// next.config.js
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  reactStrictMode: true,
-  swcMinify: true,
-  // DO NOT enable static export. We rely on SSR + API routes on Vercel.
-  // output: 'export', // ❌ make sure this line does not exist
+  async redirects() {
+    return [
+      { source: '/api/invites/accept', destination: '/invites/accept', permanent: false },
+    ];
+  },
 };
-
 module.exports = nextConfig;
