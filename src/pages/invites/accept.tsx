@@ -1,179 +1,77 @@
-// src/pages/api/household/invites/index.ts
-import type { NextApiRequest, NextApiResponse } from 'next';
+// src/pages/invites/accept.tsx
+import type { GetServerSideProps } from 'next';
+import Head from 'next/head';
+import Link from 'next/link';
 import { prisma } from '@/lib/prisma';
-import { randomBytes } from 'crypto';
 import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/pages/api/auth/[...nextauth]';
-import type { InviteStatus, MemberRole } from '@prisma/client';
-import { sendInviteEmail } from '@/lib/mailer';
 
-// --- helpers (resolve user; enforce membership/owner) ---
-async function resolveUserId(req: NextApiRequest, res: NextApiResponse): Promise<string | null> {
-  const sess = (await getServerSession(req, res, authOptions as any)) as any;
-  const sid = sess?.user?.id as string | undefined;
-  const semail = (sess?.user?.email as string | undefined)?.toLowerCase();
+type Props = { error?: string };
 
-  if (!sid && !semail) {
-    res.status(401).json({ error: 'Unauthorized' });
-    return null;
-  }
+export const getServerSideProps: GetServerSideProps<Props> = async (ctx) => {
+  const token = (ctx.query.token as string | undefined)?.trim() || '';
+  if (!token) return { props: { error: 'Missing token' } };
 
-  if (sid) {
-    const u = await prisma.user.findUnique({ where: { id: sid }, select: { id: true } });
-    if (u) return u.id;
-  }
-  if (semail) {
-    const u = await prisma.user.findUnique({ where: { email: semail }, select: { id: true } });
-    if (u) return u.id;
-  }
-
-  res.status(401).json({ error: 'User for session not found. Please sign out and sign in again.' });
-  return null;
-}
-
-async function requireMembershipIn(
-  req: NextApiRequest,
-  res: NextApiResponse,
-  householdId: string | undefined,
-  { ownerOnly = false }: { ownerOnly?: boolean } = {}
-): Promise<{ userId: string } | null> {
-  if (!householdId) {
-    res.status(400).json({ error: 'Missing householdId' });
-    return null;
-  }
-  const userId = await resolveUserId(req, res);
-  if (!userId) return null;
-
-  const membership = await prisma.membership.findFirst({
-    where: { userId, householdId },
-    select: { role: true },
+  // 1) Find invite & validate
+  const invite = await prisma.invite.findUnique({
+    where: { token },
+    select: { id: true, status: true, role: true, expiresAt: true, householdId: true },
   });
-  if (!membership) {
-    res.status(403).json({ error: 'Forbidden: not a member of this household' });
-    return null;
+  if (!invite) return { props: { error: 'Invite not found' } };
+  if (invite.status !== 'PENDING') return { props: { error: 'Invite already used or not pending' } };
+  if (invite.expiresAt <= new Date()) return { props: { error: 'Invite expired' } };
+
+  // 2) Require login
+  const session = (await getServerSession(ctx.req, ctx.res, authOptions as any)) as any;
+  const userId = session?.user?.id as string | undefined;
+  if (!userId) {
+    const next = `/invites/accept?token=${encodeURIComponent(token)}`;
+    return { redirect: { destination: `/?signin=1&next=${encodeURIComponent(next)}`, permanent: false } };
   }
-  if (ownerOnly && membership.role !== 'OWNER') {
-    res.status(403).json({ error: 'Forbidden: owner role required' });
-    return null;
+
+  // 3) Ensure membership exists
+  const existing = await prisma.membership.findFirst({
+    where: { userId, householdId: invite.householdId },
+    select: { id: true },
+  });
+  if (!existing) {
+    await prisma.membership.create({
+      data: { userId, householdId: invite.householdId, role: invite.role },
+    });
   }
-  return { userId };
-}
-// -----------------------------------------------------------------
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (req.method === 'GET') return listInvites(req, res);
-  if (req.method === 'POST') return createInvite(req, res);
-  res.setHeader('Allow', ['GET', 'POST']);
-  return res.status(405).end('Method Not Allowed');
-}
-
-async function listInvites(req: NextApiRequest, res: NextApiResponse) {
-  const householdId = (req.query.householdId as string) || '';
-  const ctx = await requireMembershipIn(req, res, householdId, { ownerOnly: false });
-  if (!ctx) return;
-
-  const invites = await prisma.invite.findMany({
-    where: {
-      householdId,
-      status: 'PENDING' as InviteStatus,
-      // NEW: hide invites that are already expired by time
-      expiresAt: { gt: new Date() },
-    },
-    orderBy: { expiresAt: 'asc' },
-    select: {
-      id: true,
-      householdId: true,
-      email: true,
-      role: true,
-      status: true,
-      expiresAt: true,
-    },
+  // 4) Mark invite accepted (so it disappears from "Pending invites")
+  await prisma.invite.update({
+    where: { id: invite.id },
+    data: { status: 'ACCEPTED', acceptedAt: new Date(), acceptedById: userId },
   });
 
-  return res.status(200).json({ invites });
-}
-
-function makeAcceptUrl(req: NextApiRequest, token: string) {
-  // Prefer env base to align link domain with sender domain
-  const base = (process.env.INVITES_BASE_URL || '').replace(/\/$/, '');
-  if (base) return `${base}/invites/accept?token=${encodeURIComponent(token)}`;
-  const proto = (req.headers['x-forwarded-proto'] as string) || 'http';
-  const host = (req.headers['host'] as string) || 'localhost:3000';
-  return `${proto}://${host}/invites/accept?token=${encodeURIComponent(token)}`;
-}
-
-async function createInvite(req: NextApiRequest, res: NextApiResponse) {
-  const { householdId, email, role } = (req.body || {}) as {
-    householdId?: string;
-    email?: string | null;
-    role?: 'OWNER' | 'MEMBER';
+  // 5) Redirect to Settings with success banner
+  return {
+    redirect: {
+      destination: `/settings?hid=${encodeURIComponent(invite.householdId)}&joined=1`,
+      permanent: false,
+    },
   };
+};
 
-  const ctx = await requireMembershipIn(req, res, householdId, { ownerOnly: true });
-  if (!ctx) return;
-
-  if (!role || (role !== 'OWNER' && role !== 'MEMBER')) {
-    return res.status(400).json({ error: 'Invalid role' });
-  }
-
-  const token = randomBytes(16).toString('hex');
-  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-  const invite = await prisma.invite.create({
-    data: {
-      householdId: householdId!,
-      email: email ? String(email).toLowerCase() : null,
-      role: role as MemberRole,
-      status: 'PENDING' as InviteStatus,
-      expiresAt,
-      invitedById: ctx.userId,
-      token,
-    },
-    select: {
-      id: true,
-      token: true,
-      householdId: true,
-      email: true,
-      role: true,
-      status: true,
-      expiresAt: true,
-    },
-  });
-
-  let emailStatus:
-    | { ok: boolean; error?: string; from?: string; to?: string; id?: string }
-    | undefined = undefined;
-
-  if (invite.email) {
-    const inviter = await prisma.user.findUnique({
-      where: { id: ctx.userId },
-      select: { name: true, email: true },
-    });
-    const household = await prisma.household.findUnique({
-      where: { id: householdId! },
-      select: { name: true },
-    });
-
-    const acceptUrl = makeAcceptUrl(req, invite.token);
-    const r = await sendInviteEmail({
-      to: invite.email,
-      acceptUrl,
-      inviterName: inviter?.name || inviter?.email || 'A Houseflow user',
-      householdName: household?.name || 'your household',
-    });
-
-    emailStatus = r.ok
-      ? { ok: true, from: r.fromUsed, to: r.to, id: r.providerId }
-      : { ok: false, error: r.error, from: r.fromUsed, to: r.to };
-  }
-
-  return res.status(200).json({
-    id: invite.id,
-    acceptUrl: makeAcceptUrl(req, invite.token),
-    expiresAt: invite.expiresAt.toISOString(),
-    status: invite.status,
-    email: invite.email,
-    role: invite.role,
-    ...(emailStatus ? { emailStatus } : {}),
-  });
+export default function AcceptInvitePage({ error }: Props) {
+  return (
+    <>
+      <Head><title>Invite – Houseflow</title></Head>
+      <main className="min-h-screen flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl border border-black/5 bg-white shadow p-6">
+          <h1 className="text-lg font-semibold mb-2">Invite</h1>
+          {error ? (
+            <>
+              <p className="text-sm text-gray-700 mb-3">{error}</p>
+              <Link href="/settings" className="text-sm text-fuchsia-600 underline">Go to Settings</Link>
+            </>
+          ) : (
+            <p className="text-sm text-gray-600">Completing…</p>
+          )}
+        </div>
+      </main>
+    </>
+  );
 }
