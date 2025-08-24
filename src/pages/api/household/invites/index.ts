@@ -73,7 +73,12 @@ async function listInvites(req: NextApiRequest, res: NextApiResponse) {
   if (!ctx) return;
 
   const invites = await prisma.invite.findMany({
-    where: { householdId, status: 'PENDING' as InviteStatus },
+    where: {
+      householdId,
+      status: 'PENDING' as InviteStatus,
+      // NEW: hide invites that are already expired by time
+      expiresAt: { gt: new Date() },
+    },
     orderBy: { expiresAt: 'asc' },
     select: {
       id: true,
@@ -91,10 +96,10 @@ async function listInvites(req: NextApiRequest, res: NextApiResponse) {
 function makeAcceptUrl(req: NextApiRequest, token: string) {
   // Prefer env base to align link domain with sender domain
   const base = (process.env.INVITES_BASE_URL || '').replace(/\/$/, '');
-  if (base) return `${base}/api/invites/accept?token=${encodeURIComponent(token)}`;
+  if (base) return `${base}/invites/accept?token=${encodeURIComponent(token)}`;
   const proto = (req.headers['x-forwarded-proto'] as string) || 'http';
   const host = (req.headers['host'] as string) || 'localhost:3000';
-  return `${proto}://${host}/api/invites/accept?token=${encodeURIComponent(token)}`;
+  return `${proto}://${host}/invites/accept?token=${encodeURIComponent(token)}`;
 }
 
 async function createInvite(req: NextApiRequest, res: NextApiResponse) {

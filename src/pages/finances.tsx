@@ -2,13 +2,26 @@
 import Head from 'next/head';
 import Layout from '../components/Layout';
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { usePageState } from '../hooks/usePageState'; // { value, setValue, loading, saving, error, saveNow }
 import { useSession } from 'next-auth/react';
 import { useHouseholdId } from '../lib/useHouseholdId';
 
 type SplitMethod = 'equal' | 'proportional';
 type Earner = { id: string; name: string; salary: number; keep: number };
-type Account = { id: string; name: string; target: number; isSavings?: boolean };
+
+// NEW: expense model for an account (UI + persisted in PageState)
+type ExpenseCadence = 'monthly' | 'yearly';
+type Expense = { id: string; name: string; amount: number; cadence: ExpenseCadence };
+
+type Account = {
+  id: string;
+  name: string;
+  target: number;
+  isSavings?: boolean;
+  // NEW: known expenses attached to this account (persisted as part of accounts[])
+  expenses?: Expense[];
+};
 
 const newId = () => Math.random().toString(36).slice(2, 9);
 const money = (n: number) =>
@@ -21,6 +34,13 @@ const SAVINGS_TEMPLATES: { key: string; label: string; pct: number }[] = [
   { key: 'aggressive30', label: 'Aggressive 30%',                           pct: 30 },
   { key: 'sprint40',     label: 'Emergency sprint 40%',                     pct: 40 },
 ];
+
+/* --- tiny chip used for the selected account hint (optional) --- */
+const Badge = ({ children }: { children: ReactNode }) => (
+  <span className="inline-flex items-center rounded-full bg-fuchsia-100 text-fuchsia-700 px-2 py-0.5 text-[10px] uppercase tracking-wide border border-fuchsia-200">
+    {children}
+  </span>
+);
 
 export default function FinancesPage() {
   const { status } = useSession();
@@ -60,8 +80,8 @@ function FinancesCore({ householdId, hidError }: { householdId: string; hidError
     { id: newId(), name: 'Partner', salary: 0, keep: 0 },
   ]);
   const [accounts, setAccounts] = useState<Account[]>([
-    { id: newId(), name: 'Monthly Expense', target: 0 },
-    { id: newId(), name: 'Expenses',        target: 0 },
+    { id: newId(), name: 'Monthly Expense', target: 0, expenses: [] },
+    { id: newId(), name: 'Expenses',        target: 0, expenses: [] },
   ]);
   const [splitMethod, setSplitMethod] = useState<SplitMethod>('equal');
   const [months, setMonths] = useState(12);
@@ -70,9 +90,12 @@ function FinancesCore({ householdId, hidError }: { householdId: string; hidError
   const [selectedTemplateKey, setSelectedTemplateKey] = useState('classic20');
   const [equalKeepInput, setEqualKeepInput] = useState(0);
 
+  // NEW: focused account (click a card to expand its known expenses)
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+
   type FinanceState = {
     earners: Earner[];
-    accounts: Account[];
+    accounts: Account[]; // includes expenses[] now
     splitMethod: SplitMethod;
     months: number;
     startingSavings: number;
@@ -161,13 +184,57 @@ function FinancesCore({ householdId, hidError }: { householdId: string; hidError
     return arr;
   }, [startingSavings, months, autoSavingsTarget]);
 
+  // ----- Known-expense helpers -----
+  const monthlyFromExpense = (ex: Expense) => ex.cadence === 'monthly' ? ex.amount : ex.amount / 12;
+  const accountMonthlyKnownTotal = (a: Account) =>
+    (a.expenses ?? []).reduce((s, ex) => s + monthlyFromExpense(ex), 0);
+
+  const addKnownExpense = (accountId: string) => {
+    setAccounts(prev =>
+      prev.map(a => a.id !== accountId ? a : ({
+        ...a,
+        expenses: [
+          ...(a.expenses ?? []),
+          { id: newId(), name: 'New expense', amount: 0, cadence: 'monthly' as ExpenseCadence }
+        ]
+      }))
+    );
+  };
+
+  const updateKnownExpense = (accountId: string, expenseId: string, patch: Partial<Expense>) => {
+    setAccounts(prev =>
+      prev.map(a => a.id !== accountId ? a : ({
+        ...a,
+        expenses: (a.expenses ?? []).map(ex => ex.id === expenseId ? { ...ex, ...patch } : ex)
+      }))
+    );
+  };
+
+  const removeKnownExpense = (accountId: string, expenseId: string) => {
+    setAccounts(prev =>
+      prev.map(a => a.id !== accountId ? a : ({
+        ...a,
+        expenses: (a.expenses ?? []).filter(ex => ex.id !== expenseId)
+      }))
+    );
+  };
+
+  const applyKnownToTarget = (accountId: string) => {
+    setAccounts(prev =>
+      prev.map(a => a.id !== accountId ? a : ({
+        ...a,
+        target: Math.max(0, Math.round(accountMonthlyKnownTotal(a) * 100) / 100)
+      }))
+    );
+  };
+
   // ----- Mutators -----
   const updateEarner  = (id: string, patch: Partial<Earner>) => setEarners(p => p.map(e => e.id === id ? { ...e, ...patch } : e));
   const addEarner     = () => setEarners(p => [...p, { id: newId(), name: `Member ${p.length+1}`, salary: 0, keep: 0 }]);
   const handleRemoveEarner = (id: string) => { if (earners.length > 1) setEarners(p => p.filter(e => e.id !== id)); };
 
   const updateAccount = (id: string, patch: Partial<Account>) => setAccounts(p => p.map(a => a.id === id ? { ...a, ...patch } : a));
-  const addAccount    = () => setAccounts(p => [...p, { id: newId(), name: `Account ${p.length+1}`, target: 0 }]);
+  const addAccount    = () => setAccounts(p => [...p, { id: newId(), name: `Account ${p.length+1}`, target: 0, expenses: [] }]);
   const removeAccount = (id: string) => setAccounts(p => p.filter(a => a.id !== id));
 
   const setEqualKeeps = (k: number) => setEarners(prev => prev.map(e => ({ ...e, keep: Math.max(0, k) })));
@@ -194,11 +261,12 @@ function FinancesCore({ householdId, hidError }: { householdId: string; hidError
       { id: newId(), name: 'Partner', salary: 0, keep: 0 },
     ]);
     setAccounts([
-      { id: newId(), name: 'Monthly Expense', target: 0 },
-      { id: newId(), name: 'Expenses', target: 0 },
+      { id: newId(), name: 'Monthly Expense', target: 0, expenses: [] },
+      { id: newId(), name: 'Expenses',        target: 0, expenses: [] },
     ]);
     setSplitMethod('equal'); setMonths(12); setStartingSavings(0);
     setSavingsPct(20); setSelectedTemplateKey('classic20'); setEqualKeepInput(0);
+    setSelectedAccountId(null);
   };
 
   return (
@@ -408,34 +476,134 @@ function FinancesCore({ householdId, hidError }: { householdId: string; hidError
               <h3 className="text-lg font-semibold text-violet-700">Accounts (monthly targets)</h3>
               <button onClick={addAccount} className="px-3 py-2 rounded-md border hover:bg-gray-50">Add account</button>
             </div>
+
             <div className="space-y-3">
-              {accounts.map((a) => (
-                <div
-                  key={a.id}
-                  className="rounded-xl border p-3 grid gap-3 sm:grid-cols-3 items-center overflow-hidden"
-                >
-                  <input
-                    className="border rounded-md px-3 py-2 w-full min-w-0 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-violet-400"
-                    value={a.name}
-                    onChange={(ev) => updateAccount(a.id, { name: ev.target.value })}
-                    placeholder="Account name"
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    className="border rounded-md px-3 py-2 w-full min-w-0 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-violet-400"
-                    value={a.target}
-                    onChange={(ev) => updateAccount(a.id, { target: Number(ev.target.value || 0) })}
-                    placeholder="Target €"
-                  />
-                  <button
-                    onClick={() => removeAccount(a.id)}
-                    className="justify-self-start sm:justify-self-end px-3 py-2 rounded-md border hover:bg-gray-50 text-red-600"
+              {accounts.map((a) => {
+                const isSelected = selectedAccountId === a.id;
+                const monthlyKnown = accountMonthlyKnownTotal(a);
+
+                return (
+                  <div
+                    key={a.id}
+                    className={[
+                      "rounded-xl border p-3 grid gap-3 sm:grid-cols-3 items-start overflow-hidden transition",
+                      isSelected ? "ring-2 ring-fuchsia-400/60" : "hover:shadow-sm"
+                    ].join(" ")}
                   >
-                    remove
-                  </button>
-                </div>
-              ))}
+                    {/* base row */}
+                    <div
+                      className="sm:col-span-3 grid gap-3 sm:grid-cols-3 items-center cursor-pointer"
+                      onClick={() => setSelectedAccountId(isSelected ? null : a.id)}
+                      title="Click to view known expenses"
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          className="border rounded-md px-3 py-2 w-full min-w-0 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-violet-400"
+                          value={a.name}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(ev) => updateAccount(a.id, { name: ev.target.value })}
+                          placeholder="Account name"
+                        />
+                        {isSelected && <Badge>Selected</Badge>}
+                      </div>
+
+                      <input
+                        type="number"
+                        min={0}
+                        className="border rounded-md px-3 py-2 w-full min-w-0 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-violet-400"
+                        value={a.target}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(ev) => updateAccount(a.id, { target: Number(ev.target.value || 0) })}
+                        placeholder="Target €"
+                      />
+
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs text-gray-600">
+                          Known (per month): <b>{money(monthlyKnown)}</b>
+                        </div>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); removeAccount(a.id); if (isSelected) setSelectedAccountId(null); }}
+                          className="justify-self-start sm:justify-self-end px-3 py-2 rounded-md border hover:bg-gray-50 text-red-600"
+                        >
+                          remove
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* expanded known expenses editor */}
+                    {isSelected && (
+                      <div className="sm:col-span-3 mt-2 rounded-xl border border-gray-200 bg-gray-50 p-3">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-sm font-semibold text-gray-800">Known expenses</h4>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => addKnownExpense(a.id)}
+                              className="px-3 py-1.5 rounded-md border bg-white hover:bg-gray-50 text-xs"
+                            >
+                              + Add expense
+                            </button>
+                            <button
+                              onClick={() => applyKnownToTarget(a.id)}
+                              className="px-3 py-1.5 rounded-md border bg-white hover:bg-gray-50 text-xs"
+                              title="Copy per-month known total to this account's target"
+                            >
+                              Set target to known expenses
+                            </button>
+                          </div>
+                        </div>
+
+                        {(a.expenses ?? []).length === 0 ? (
+                          <div className="text-xs text-gray-600 mt-2">
+                            No known expenses yet. Click <b>+ Add expense</b> to start.
+                          </div>
+                        ) : (
+                          <div className="mt-2 space-y-2">
+                            {(a.expenses ?? []).map((ex) => (
+                              <div key={ex.id} className="grid gap-2 sm:grid-cols-12 items-center bg-white rounded-lg border p-2">
+                                <input
+                                  className="sm:col-span-5 border rounded px-2 py-1 text-sm"
+                                  value={ex.name}
+                                  onChange={(e)=>updateKnownExpense(a.id, ex.id, { name: e.target.value })}
+                                  placeholder="Name (e.g., Rent, Insurance)"
+                                />
+                                <input
+                                  type="number"
+                                  min={0}
+                                  className="sm:col-span-3 border rounded px-2 py-1 text-sm"
+                                  value={ex.amount}
+                                  onChange={(e)=>updateKnownExpense(a.id, ex.id, { amount: Number(e.target.value || 0) })}
+                                  placeholder="Amount €"
+                                />
+                                <select
+                                  className="sm:col-span-3 border rounded px-2 py-1 text-sm"
+                                  value={ex.cadence}
+                                  onChange={(e)=>updateKnownExpense(a.id, ex.id, { cadence: e.target.value as ExpenseCadence })}
+                                >
+                                  <option value="monthly">Monthly</option>
+                                  <option value="yearly">Yearly</option>
+                                </select>
+                                <button
+                                  onClick={()=>removeKnownExpense(a.id, ex.id)}
+                                  className="sm:col-span-1 justify-self-end px-2 py-1 rounded-md border text-red-600 text-xs hover:bg-gray-50"
+                                >
+                                  rm
+                                </button>
+                                <div className="sm:col-span-12 text-[11px] text-gray-600">
+                                  Per month: <b>{money(monthlyFromExpense(ex))}</b>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="mt-3 text-xs text-gray-600">
+                          Tip: Mark **Yearly** items (e.g., insurance) — we convert to monthly by dividing by 12.
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </section>
         </div>
