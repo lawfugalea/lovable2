@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useHouseholdId } from '@/lib/useHouseholdId';
 import useSWR from 'swr';
+import ListPicker from '@/components/ListPicker';
 
 type Item = {
   id: string;
@@ -13,11 +14,13 @@ type Item = {
   status: 'ACTIVE' | 'DONE';
   createdAt?: string;
   updatedAt?: string;
+  doneAt?: string; // <-- added
   createdBy?: { id: string; name: string | null; email: string };
   doneBy?: { id: string; name: string | null; email: string } | null;
 };
 
-const fetcher = (url: string) => fetch(url).then(r => r.json());
+const fetcher = (url: string) =>
+  fetch(url, { credentials: 'include' }).then((r) => r.json());
 const newId = () => Math.random().toString(36).slice(2, 10);
 
 export default function ShoppingPage() {
@@ -27,7 +30,9 @@ export default function ShoppingPage() {
   if (status === 'loading' || hidLoading) {
     return (
       <Layout>
-        <div className="min-h-[50vh] flex items-center justify-center text-sm text-gray-500">Loading…</div>
+        <div className="min-h-[50vh] flex items-center justify-center text-sm text-gray-500">
+          Loading…
+        </div>
       </Layout>
     );
   }
@@ -51,36 +56,45 @@ export default function ShoppingPage() {
   return <ShoppingCore householdId={householdId} hidError={hidError} />;
 }
 
-function ShoppingCore({ householdId, hidError }: { householdId: string; hidError?: string | null }) {
-  // ensure & remember default list
-  const [listId, setListId] = useState<string>('');
-  const [ensuringList, setEnsuringList] = useState<boolean>(true);
+function ShoppingCore({
+  householdId,
+  hidError,
+}: {
+  householdId: string;
+  hidError?: string | null;
+}) {
+  // list selection
+  const [listId, setListId] = useState<string | null>(null);
 
+  // load lists (ListPicker also uses this endpoint and can create/rename/archive/delete)
+  const {
+    data: listsData,
+    isLoading: listsLoading,
+  } = useSWR('/api/shopping/lists', fetcher, {
+    refreshInterval: 10000,
+    revalidateOnFocus: true,
+    keepPreviousData: true,
+  });
+
+  // choose a default list once lists load
   useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        setEnsuringList(true);
-        const r = await fetch('/api/shopping/lists', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ householdId, ensureDefault: true }),
-        });
-        const j = await r.json();
-        if (alive) setListId(j?.list?.id || '');
-      } finally {
-        if (alive) setEnsuringList(false);
-      }
-    })();
-    return () => { alive = false; };
-  }, [householdId]);
+    if (!listId && listsData?.lists?.length) {
+      const firstActive = listsData.lists.find((l: any) => !l.archivedAt);
+      setListId((firstActive ?? listsData.lists[0]).id);
+    }
+  }, [listsData, listId]);
 
-  // swr: auto-refresh items
-  const { data, isLoading, isValidating, mutate } = useSWR(
+  // items SWR (auto-refresh)
+  const {
+    data,
+    isLoading: itemsLoading,
+    isValidating,
+    mutate,
+  } = useSWR(
     listId ? `/api/shopping/items?listId=${encodeURIComponent(listId)}` : null,
     fetcher,
     {
-      refreshInterval: 4000,        // <- auto refresh every 4s
+      refreshInterval: 4000,
       revalidateOnFocus: true,
       revalidateOnReconnect: true,
       keepPreviousData: true,
@@ -95,17 +109,28 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
   const [filter, setFilter] = useState<'all' | 'active' | 'done'>('all');
   const [sort, setSort] = useState<'new' | 'alpha'>('new');
 
+  // helpers for display
+  const displayName = (u?: { name: string | null; email: string } | null) =>
+    (u?.name?.trim() || u?.email || 'Someone');
+  const when = (iso?: string) => (iso ? new Date(iso).toLocaleString() : '');
+
   // derived
   const visible = useMemo(() => {
     let list = [...items];
-    if (filter === 'active') list = list.filter(i => i.status !== 'DONE');
-    if (filter === 'done') list = list.filter(i => i.status === 'DONE');
-    if (sort === 'alpha') list.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
-    else list.sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
+    if (filter === 'active') list = list.filter((i) => i.status !== 'DONE');
+    if (filter === 'done') list = list.filter((i) => i.status === 'DONE');
+    if (sort === 'alpha')
+      list.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+    else
+      list.sort((a, b) =>
+        (b.updatedAt || b.createdAt || '').localeCompare(
+          a.updatedAt || a.createdAt || ''
+        )
+      );
     return list;
   }, [items, filter, sort]);
 
-  const loading = ensuringList || isLoading;
+  const loading = listsLoading || itemsLoading;
 
   // write helpers (optimistic + mutate)
   async function addItem(title: string, qty?: string) {
@@ -117,11 +142,13 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
       status: 'ACTIVE',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
+      createdBy: { id: 'me', name: 'You', email: '' }, // show "You" immediately
     };
     mutate({ items: [optimistic, ...(data?.items || [])] }, { revalidate: false });
     await fetch('/api/shopping/items', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ listId, title, qty }),
     });
     mutate(); // fetch fresh
@@ -131,13 +158,17 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
     await fetch(`/api/shopping/items/${id}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ status: done ? 'DONE' : 'ACTIVE' }),
     });
     mutate();
   }
 
   async function remove(id: string) {
-    await fetch(`/api/shopping/items/${id}`, { method: 'DELETE' });
+    await fetch(`/api/shopping/items/${id}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
     mutate();
   }
 
@@ -145,6 +176,7 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
     await fetch(`/api/shopping/items/${id}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify(patch),
     });
     mutate();
@@ -155,6 +187,7 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
     await fetch(`/api/shopping/items/clear-done`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ listId }),
     });
     mutate();
@@ -165,19 +198,24 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
     const title = t.trim();
     if (!title || !listId) return;
     addItem(title, q);
-    setT(''); setQ('');
+    setT('');
+    setQ('');
   }
 
   return (
     <Layout>
-      <Head><title>Shopping – Houseflow</title></Head>
+      <Head>
+        <title>Shopping – Houseflow</title>
+      </Head>
 
       {/* header */}
       <section className="mx-4 sm:mx-6 mt-4 rounded-3xl bg-gradient-to-r from-fuchsia-600 to-purple-500 text-white p-6 sm:p-7 shadow">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h1 className="text-xl sm:text-2xl font-semibold">Household Shopping</h1>
-            <p className="mt-1 text-sm/relaxed text-white/80">Shared list for this household.</p>
+            <p className="mt-1 text-sm/relaxed text-white/80">
+              Shared list for this household.
+            </p>
             <div className="mt-2 text-xs text-white/80">
               Household:&nbsp;<span className="font-mono">{householdId}</span>
             </div>
@@ -197,19 +235,28 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
       </section>
 
       <main className="mx-4 sm:mx-6 my-6 grid gap-6">
+        {/* list picker */}
+        <section className="rounded-3xl bg-white shadow-sm border border-black/5 p-4 sm:p-6">
+          <h2 className="text-lg font-semibold mb-3 text-gray-900">List</h2>
+          <ListPicker selectedId={listId} onChange={(id) => setListId(id)} />
+        </section>
+
         {/* quick add */}
         <section className="rounded-3xl bg-white shadow-sm border border-black/5 p-4 sm:p-6">
           <h2 className="text-lg font-semibold mb-3 text-gray-900">Add item</h2>
-          <form onSubmit={submitQuick} className="grid gap-3 sm:grid-cols-[1fr_160px_auto]">
+          <form
+            onSubmit={submitQuick}
+            className="grid gap-3 sm:grid-cols-[1fr_160px_auto]"
+          >
             <input
               value={t}
-              onChange={e => setT(e.target.value)}
+              onChange={(e) => setT(e.target.value)}
               placeholder="What do we need?"
               className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-fuchsia-400/60"
             />
             <input
               value={q}
-              onChange={e => setQ(e.target.value)}
+              onChange={(e) => setQ(e.target.value)}
               placeholder="Qty / size (optional)"
               className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-fuchsia-400/60"
             />
@@ -230,7 +277,7 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
               <label className="text-sm">Filter</label>
               <select
                 value={filter}
-                onChange={e => setFilter(e.target.value as typeof filter)}
+                onChange={(e) => setFilter(e.target.value as typeof filter)}
                 className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-fuchsia-400/60"
               >
                 <option value="all">All</option>
@@ -243,7 +290,7 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
               <label className="text-sm">Sort</label>
               <select
                 value={sort}
-                onChange={e => setSort(e.target.value as typeof sort)}
+                onChange={(e) => setSort(e.target.value as typeof sort)}
                 className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-fuchsia-400/60"
               >
                 <option value="new">Newest first</option>
@@ -254,7 +301,8 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
             <div className="sm:ml-auto flex items-center gap-2">
               <button
                 onClick={clearDone}
-                className="rounded-xl border border-gray-300 bg-white px-3 py-1.5 text-xs hover:bg-gray-50"
+                disabled={!listId}
+                className="rounded-xl border border-gray-300 bg-white px-3 py-1.5 text-xs hover:bg-gray-50 disabled:opacity-60"
               >
                 Clear purchased
               </button>
@@ -271,21 +319,40 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
         {/* list */}
         <section className="rounded-3xl bg-white shadow-sm border border-black/5 p-2 sm:p-3">
           {visible.length === 0 ? (
-            <div className="p-6 text-sm text-gray-500">Nothing here yet — add your first item above.</div>
+            <div className="p-6 text-sm text-gray-500">
+              {listId
+                ? 'Nothing here yet — add your first item above.'
+                : 'Create or pick a list above to get started.'}
+            </div>
           ) : (
             <ul className="divide-y divide-gray-200">
-              {visible.map(item => (
+              {visible.map((item) => (
                 <li key={item.id} className="p-3 sm:p-4 flex items-start gap-3">
                   <button
-                    onClick={() => toggle(item.id, item.status !== 'DONE' )}
+                    onClick={() => toggle(item.id, item.status !== 'DONE')}
                     className={`mt-0.5 h-5 w-5 rounded border flex items-center justify-center ${
-                      item.status === 'DONE' ? 'bg-emerald-500 border-emerald-500' : 'bg-white border-gray-300'
+                      item.status === 'DONE'
+                        ? 'bg-emerald-500 border-emerald-500'
+                        : 'bg-white border-gray-300'
                     }`}
-                    title={item.status === 'DONE' ? 'Mark as not purchased' : 'Mark as purchased'}
+                    title={
+                      item.status === 'DONE'
+                        ? 'Mark as not purchased'
+                        : 'Mark as purchased'
+                    }
                   >
                     {item.status === 'DONE' ? (
-                      <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-white" viewBox="0 0 20 20" fill="currentColor">
-                        <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-7.364 7.364a1 1 0 01-1.414 0L3.293 9.535a1 1 0 111.414-1.414l3.222 3.222 6.657-6.657a1 1 0 011.414 0z" clipRule="evenodd" />
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        className="h-3.5 w-3.5 text-white"
+                        viewBox="0 0 20 20"
+                        fill="currentColor"
+                      >
+                        <path
+                          fillRule="evenodd"
+                          d="M16.707 5.293a1 1 0 010 1.414l-7.364 7.364a1 1 0 01-1.414 0L3.293 9.535a1 1 0 111.414-1.414l3.222 3.222 6.657-6.657a1 1 0 011.414 0z"
+                          clipRule="evenodd"
+                        />
                       </svg>
                     ) : null}
                   </button>
@@ -293,26 +360,44 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
                   <div className="flex-1 min-w-0">
                     <input
                       value={item.title}
-                      onChange={e => update(item.id, { title: e.target.value })}
-                      className={`w-full border-0 bg-transparent p-0 text-sm sm:text-base focus:outline-none ${item.status === 'DONE' ? 'line-through text-gray-400' : 'text-gray-900'}`}
+                      onChange={(e) => update(item.id, { title: e.target.value })}
+                      className={`w-full border-0 bg-transparent p-0 text-sm sm:text-base focus:outline-none ${
+                        item.status === 'DONE'
+                          ? 'line-through text-gray-400'
+                          : 'text-gray-900'
+                      }`}
                     />
                     <div className="mt-1 flex flex-wrap gap-2">
                       <input
                         value={item.qty || ''}
-                        onChange={e => update(item.id, { qty: e.target.value })}
+                        onChange={(e) => update(item.id, { qty: e.target.value })}
                         placeholder="Qty"
                         className="rounded-lg border border-gray-300 bg-white px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-fuchsia-400/60"
                         style={{ minWidth: 90 }}
                       />
                       <input
                         value={item.notes || ''}
-                        onChange={e => update(item.id, { notes: e.target.value })}
+                        onChange={(e) => update(item.id, { notes: e.target.value })}
                         placeholder="Notes"
                         className="flex-1 rounded-lg border border-gray-300 bg-white px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-fuchsia-400/60"
                       />
                     </div>
-                    <div className="mt-1 text-[11px] text-gray-500">
-                      {item.updatedAt ? `Updated ${new Date(item.updatedAt).toLocaleString()}` : ''}
+
+                    {/* Added by / Done by */}
+                    <div className="mt-1 text-[11px] text-gray-500 space-x-1">
+                      <span>
+                        Added by {displayName(item.createdBy)}
+                        {item.createdAt ? ` on ${when(item.createdAt)}` : ''}
+                      </span>
+                      {item.status === 'DONE' && (
+                        <>
+                          <span>•</span>
+                          <span>
+                            Done by {displayName(item.doneBy)}
+                            {item.doneAt ? ` at ${when(item.doneAt)}` : ''}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
 

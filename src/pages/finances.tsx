@@ -586,7 +586,7 @@ function FinancesCore({ householdId, hidError }: { householdId: string; hidError
                                   onClick={()=>removeKnownExpense(a.id, ex.id)}
                                   className="sm:col-span-1 justify-self-end px-2 py-1 rounded-md border text-red-600 text-xs hover:bg-gray-50"
                                 >
-                                  rm
+                                  -
                                 </button>
                                 <div className="sm:col-span-12 text-[11px] text-gray-600">
                                   Per month: <b>{money(monthlyFromExpense(ex))}</b>
