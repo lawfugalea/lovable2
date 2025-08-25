@@ -1,27 +1,23 @@
-// src/pages/shopping.tsx
 import Head from 'next/head';
 import Layout from '../components/Layout';
 import { useEffect, useMemo, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useHouseholdId } from '@/lib/useHouseholdId';
-import { usePageState } from '@/hooks/usePageState';
+import useSWR from 'swr';
 
 type Item = {
   id: string;
   title: string;
   qty?: string;
   notes?: string;
-  done?: boolean;
+  status: 'ACTIVE' | 'DONE';
   createdAt?: string;
   updatedAt?: string;
+  createdBy?: { id: string; name: string | null; email: string };
+  doneBy?: { id: string; name: string | null; email: string } | null;
 };
 
-type ShoppingState = {
-  items: Item[];
-  filter: 'all' | 'active' | 'done';
-  sort: 'new' | 'alpha';
-};
-
+const fetcher = (url: string) => fetch(url).then(r => r.json());
 const newId = () => Math.random().toString(36).slice(2, 10);
 
 export default function ShoppingPage() {
@@ -56,77 +52,118 @@ export default function ShoppingPage() {
 }
 
 function ShoppingCore({ householdId, hidError }: { householdId: string; hidError?: string | null }) {
-  // local UI (seed)
-  const [items, setItems] = useState<Item[]>([]);
-  const [filter, setFilter] = useState<ShoppingState['filter']>('all');
-  const [sort, setSort] = useState<ShoppingState['sort']>('new');
+  // ensure & remember default list
+  const [listId, setListId] = useState<string>('');
+  const [ensuringList, setEnsuringList] = useState<boolean>(true);
 
-  const { value, setValue, loading, saving, error, saveNow } = usePageState<ShoppingState>({
-    householdId,
-    page: 'shopping',
-    initial: { items, filter, sort },
-    saveDelayMs: 600,
-  });
-
-  // hydrate once from server
   useEffect(() => {
-    if (loading) return;
-    if (value?.items) setItems(value.items);
-    if (value?.filter) setFilter(value.filter);
-    if (value?.sort) setSort(value.sort);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading]);
+    let alive = true;
+    (async () => {
+      try {
+        setEnsuringList(true);
+        const r = await fetch('/api/shopping/lists', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ householdId, ensureDefault: true }),
+        });
+        const j = await r.json();
+        if (alive) setListId(j?.list?.id || '');
+      } finally {
+        if (alive) setEnsuringList(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, [householdId]);
 
-  // push changes (debounced in hook)
-  useEffect(() => {
-    if (loading) return;
-    setValue({ items, filter, sort });
-  }, [loading, items, filter, sort, setValue]);
+  // swr: auto-refresh items
+  const { data, isLoading, isValidating, mutate } = useSWR(
+    listId ? `/api/shopping/items?listId=${encodeURIComponent(listId)}` : null,
+    fetcher,
+    {
+      refreshInterval: 4000,        // <- auto refresh every 4s
+      revalidateOnFocus: true,
+      revalidateOnReconnect: true,
+      keepPreviousData: true,
+    }
+  );
+
+  const items: Item[] = (data?.items ?? []) as Item[];
+
+  // UI state for add/filter/sort
+  const [t, setT] = useState('');
+  const [q, setQ] = useState('');
+  const [filter, setFilter] = useState<'all' | 'active' | 'done'>('all');
+  const [sort, setSort] = useState<'new' | 'alpha'>('new');
 
   // derived
   const visible = useMemo(() => {
     let list = [...items];
-    if (filter === 'active') list = list.filter(i => !i.done);
-    if (filter === 'done') list = list.filter(i => i.done);
+    if (filter === 'active') list = list.filter(i => i.status !== 'DONE');
+    if (filter === 'done') list = list.filter(i => i.status === 'DONE');
     if (sort === 'alpha') list.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
     else list.sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
     return list;
   }, [items, filter, sort]);
 
-  // mutators
-  function addItem(title: string, qty?: string) {
-    const now = new Date().toISOString();
-    setItems(prev => [
-      { id: newId(), title: title.trim(), qty: qty?.trim() || '', done: false, createdAt: now, updatedAt: now },
-      ...prev,
-    ]);
-  }
-  function toggle(id: string) {
-    const now = new Date().toISOString();
-    setItems(prev => prev.map(i => (i.id === id ? { ...i, done: !i.done, updatedAt: now } : i)));
-  }
-  function remove(id: string) {
-    setItems(prev => prev.filter(i => i.id !== id));
-  }
-  function update(id: string, patch: Partial<Item>) {
-    const now = new Date().toISOString();
-    setItems(prev => prev.map(i => (i.id === id ? { ...i, ...patch, updatedAt: now } : i)));
-  }
-  function clearDone() {
-    setItems(prev => prev.filter(i => !i.done));
-  }
-  function resetList() {
-    setItems([]);
+  const loading = ensuringList || isLoading;
+
+  // write helpers (optimistic + mutate)
+  async function addItem(title: string, qty?: string) {
+    if (!listId) return;
+    const optimistic: Item = {
+      id: `temp_${newId()}`,
+      title: title.trim(),
+      qty: qty?.trim() || '',
+      status: 'ACTIVE',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    mutate({ items: [optimistic, ...(data?.items || [])] }, { revalidate: false });
+    await fetch('/api/shopping/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ listId, title, qty }),
+    });
+    mutate(); // fetch fresh
   }
 
-  // quick add form state
-  const [t, setT] = useState('');
-  const [q, setQ] = useState('');
+  async function toggle(id: string, done: boolean) {
+    await fetch(`/api/shopping/items/${id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: done ? 'DONE' : 'ACTIVE' }),
+    });
+    mutate();
+  }
+
+  async function remove(id: string) {
+    await fetch(`/api/shopping/items/${id}`, { method: 'DELETE' });
+    mutate();
+  }
+
+  async function update(id: string, patch: Partial<Item>) {
+    await fetch(`/api/shopping/items/${id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    mutate();
+  }
+
+  async function clearDone() {
+    if (!listId) return;
+    await fetch(`/api/shopping/items/clear-done`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ listId }),
+    });
+    mutate();
+  }
 
   function submitQuick(e: React.FormEvent) {
     e.preventDefault();
     const title = t.trim();
-    if (!title) return;
+    if (!title || !listId) return;
     addItem(title, q);
     setT(''); setQ('');
   }
@@ -146,15 +183,15 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
             </div>
             {hidError && <div className="mt-2 text-xs text-rose-100">{hidError}</div>}
             <div className="mt-2 text-[11px]">
-              {loading ? 'Loading…' : saving ? 'Saving…' : error ? <span className="text-rose-100">{error}</span> : 'All changes saved'}
+              {loading ? 'Loading…' : isValidating ? 'Syncing…' : 'Up to date'}
             </div>
           </div>
           <button
-            onClick={() => saveNow()}
+            onClick={() => mutate()}
             className="rounded-xl border border-white/40 bg-white/15 px-3 py-1.5 text-xs hover:bg-white/20"
-            title="Persist current values"
+            title="Refresh from server"
           >
-            Save now
+            Refresh
           </button>
         </div>
       </section>
@@ -178,7 +215,8 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
             />
             <button
               type="submit"
-              className="rounded-xl bg-fuchsia-600 text-white px-4 py-2 text-sm font-medium shadow-sm hover:bg-fuchsia-700"
+              disabled={!listId}
+              className="rounded-xl bg-fuchsia-600 text-white px-4 py-2 text-sm font-medium shadow-sm hover:bg-fuchsia-700 disabled:opacity-60"
             >
               Add
             </button>
@@ -192,7 +230,7 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
               <label className="text-sm">Filter</label>
               <select
                 value={filter}
-                onChange={e => setFilter(e.target.value as ShoppingState['filter'])}
+                onChange={e => setFilter(e.target.value as typeof filter)}
                 className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-fuchsia-400/60"
               >
                 <option value="all">All</option>
@@ -205,7 +243,7 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
               <label className="text-sm">Sort</label>
               <select
                 value={sort}
-                onChange={e => setSort(e.target.value as ShoppingState['sort'])}
+                onChange={e => setSort(e.target.value as typeof sort)}
                 className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-fuchsia-400/60"
               >
                 <option value="new">Newest first</option>
@@ -221,10 +259,10 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
                 Clear purchased
               </button>
               <button
-                onClick={resetList}
-                className="rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700 hover:bg-red-100"
+                onClick={() => mutate()}
+                className="rounded-xl border border-gray-300 bg-white px-3 py-1.5 text-xs hover:bg-gray-50"
               >
-                Reset list
+                Refresh
               </button>
             </div>
           </div>
@@ -239,13 +277,13 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
               {visible.map(item => (
                 <li key={item.id} className="p-3 sm:p-4 flex items-start gap-3">
                   <button
-                    onClick={() => toggle(item.id)}
+                    onClick={() => toggle(item.id, item.status !== 'DONE' )}
                     className={`mt-0.5 h-5 w-5 rounded border flex items-center justify-center ${
-                      item.done ? 'bg-emerald-500 border-emerald-500' : 'bg-white border-gray-300'
+                      item.status === 'DONE' ? 'bg-emerald-500 border-emerald-500' : 'bg-white border-gray-300'
                     }`}
-                    title={item.done ? 'Mark as not purchased' : 'Mark as purchased'}
+                    title={item.status === 'DONE' ? 'Mark as not purchased' : 'Mark as purchased'}
                   >
-                    {item.done ? (
+                    {item.status === 'DONE' ? (
                       <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-white" viewBox="0 0 20 20" fill="currentColor">
                         <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-7.364 7.364a1 1 0 01-1.414 0L3.293 9.535a1 1 0 111.414-1.414l3.222 3.222 6.657-6.657a1 1 0 011.414 0z" clipRule="evenodd" />
                       </svg>
@@ -256,7 +294,7 @@ function ShoppingCore({ householdId, hidError }: { householdId: string; hidError
                     <input
                       value={item.title}
                       onChange={e => update(item.id, { title: e.target.value })}
-                      className={`w-full border-0 bg-transparent p-0 text-sm sm:text-base focus:outline-none ${item.done ? 'line-through text-gray-400' : 'text-gray-900'}`}
+                      className={`w-full border-0 bg-transparent p-0 text-sm sm:text-base focus:outline-none ${item.status === 'DONE' ? 'line-through text-gray-400' : 'text-gray-900'}`}
                     />
                     <div className="mt-1 flex flex-wrap gap-2">
                       <input
