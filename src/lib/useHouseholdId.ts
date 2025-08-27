@@ -39,3 +39,4 @@ export function useHouseholdId() {
 
   return { householdId, loading, error };
 }
+
