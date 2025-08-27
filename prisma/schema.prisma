@@ -20,52 +20,31 @@ model PageState {
 }
 
 model User {
-  id        String   @id @default(cuid())
-  name      String?
-  email     String   @unique
-  password  String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  // Back-relations for households/memberships
-  ownedHouseholds Household[]  @relation("OwnerHouseholds")
-  memberships     Membership[]
-
-  // Back-relations for shopping
+  id                     String         @id @default(cuid())
+  name                   String?
+  email                  String         @unique
+  password               String
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
+  activeHouseholdId      String?
+  ownedHouseholds        Household[]    @relation("OwnerHouseholds")
+  memberships            Membership[]
   shoppingItemsCreated   ShoppingItem[] @relation("ShoppingItemCreatedBy")
   shoppingItemsCompleted ShoppingItem[] @relation("ShoppingItemDoneBy")
-
-  activeHouseholdId String?
-  activeHousehold   Household? @relation("ActiveHousehold", fields: [activeHouseholdId], references: [id])
-}
-
-enum MemberRole {
-  OWNER
-  MEMBER
-}
-
-enum InviteStatus {
-  PENDING
-  ACCEPTED
-  REVOKED
-  EXPIRED
+  activeHousehold        Household?     @relation("ActiveHousehold", fields: [activeHouseholdId], references: [id])
 }
 
 model Household {
-  id        String   @id @default(cuid())
-  name      String
-  ownerId   String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  // Relations
-  owner          User         @relation("OwnerHouseholds", fields: [ownerId], references: [id])
-  members        Membership[]
+  id             String         @id @default(cuid())
+  name           String
+  ownerId        String
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  owner          User           @relation("OwnerHouseholds", fields: [ownerId], references: [id])
   invites        Invite[]
-  activeForUsers User[]       @relation("ActiveHousehold")
-
-  // NEW: back-relation for ShoppingList.household
-  shoppingLists ShoppingList[]
+  members        Membership[]
+  shoppingLists  ShoppingList[]
+  activeForUsers User[]         @relation("ActiveHousehold")
 }
 
 model Membership {
@@ -74,9 +53,8 @@ model Membership {
   householdId String
   role        MemberRole @default(MEMBER)
   createdAt   DateTime   @default(now())
-
-  user      User      @relation(fields: [userId], references: [id])
-  household Household @relation(fields: [householdId], references: [id])
+  household   Household  @relation(fields: [householdId], references: [id])
+  user        User       @relation(fields: [userId], references: [id])
 
   @@unique([userId, householdId], name: "userId_householdId")
   @@index([householdId])
@@ -95,25 +73,18 @@ model Invite {
   acceptedAt   DateTime?
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
-
-  household Household @relation(fields: [householdId], references: [id])
-}
-
-enum ShoppingItemStatus {
-  ACTIVE
-  DONE
+  household    Household    @relation(fields: [householdId], references: [id])
 }
 
 model ShoppingList {
-  id          String    @id @default(cuid())
+  id          String         @id @default(cuid())
   householdId String
   name        String
   archivedAt  DateTime?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-
-  household Household      @relation(fields: [householdId], references: [id])
-  items     ShoppingItem[]
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  items       ShoppingItem[]
+  household   Household      @relation(fields: [householdId], references: [id])
 
   @@unique([householdId, name], name: "householdId_name_unique")
   @@index([householdId])
@@ -133,14 +104,70 @@ model ShoppingItem {
   doneAt      DateTime?
   createdAt   DateTime           @default(now())
   updatedAt   DateTime           @updatedAt
-
-  list ShoppingList @relation(fields: [listId], references: [id])
-
-  // Relations to User
-  createdBy User  @relation("ShoppingItemCreatedBy", fields: [createdById], references: [id])
-  doneBy    User? @relation("ShoppingItemDoneBy", fields: [doneById], references: [id])
+  createdBy   User               @relation("ShoppingItemCreatedBy", fields: [createdById], references: [id])
+  doneBy      User?              @relation("ShoppingItemDoneBy", fields: [doneById], references: [id])
+  list        ShoppingList       @relation(fields: [listId], references: [id])
 
   @@index([listId])
   @@index([status])
   @@index([updatedAt])
+}
+
+model Store {
+  id        String         @id @default(cuid())
+  name      String
+  domain    String         @unique
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  offers    PriceOffer[]
+  products  PriceProduct[]
+}
+
+model PriceProduct {
+  id             String       @id @default(cuid())
+  storeId        String
+  name           String
+  brand          String?
+  sku            String?
+  sourceUrl      String       @unique
+  imageUrl       String?
+  nameNormalized String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  offers         PriceOffer[] @relation("ProductOffers")
+  store          Store        @relation(fields: [storeId], references: [id])
+
+  @@index([storeId, nameNormalized])
+}
+
+model PriceOffer {
+  id         String       @id @default(cuid())
+  productId  String
+  priceCents Int
+  currency   String       @default("EUR")
+  unit       String?
+  scrapedAt  DateTime     @default(now())
+  storeId    String?
+  category   String?      // Added field
+  product    PriceProduct @relation("ProductOffers", fields: [productId], references: [id])
+  Store      Store?       @relation(fields: [storeId], references: [id])
+
+  @@index([productId, scrapedAt])
+}
+
+enum MemberRole {
+  OWNER
+  MEMBER
+}
+
+enum InviteStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
+enum ShoppingItemStatus {
+  ACTIVE
+  DONE
 }
