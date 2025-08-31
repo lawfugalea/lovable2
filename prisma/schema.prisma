@@ -3,9 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider          = "postgresql"
-  url               = env("DATABASE_URL")
-  directUrl = env("DIRECT_URL")  
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 model PageState {
@@ -148,7 +148,7 @@ model PriceOffer {
   unit       String?
   scrapedAt  DateTime     @default(now())
   storeId    String?
-  category   String?      // Added field
+  category   String?
   product    PriceProduct @relation("ProductOffers", fields: [productId], references: [id])
   Store      Store?       @relation(fields: [storeId], references: [id])
 
