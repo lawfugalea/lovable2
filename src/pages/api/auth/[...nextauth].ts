@@ -1,3 +1,4 @@
+// src/pages/api/auth/[...nextauth].ts (or your current auth file)
 import type { NextAuthOptions } from 'next-auth';
 import NextAuth from 'next-auth';
 import CredentialsProvider from 'next-auth/providers/credentials';
@@ -20,7 +21,6 @@ export const authOptions: NextAuthOptions = {
       async authorize(credentials) {
         const email = (credentials?.email ?? '').toString().trim();
         const password = (credentials?.password ?? '').toString();
-
         if (!email || !password) return null;
 
         const user = await prisma.user.findUnique({ where: { email } });
@@ -29,34 +29,45 @@ export const authOptions: NextAuthOptions = {
         const ok = await bcrypt.compare(password, user.password);
         if (!ok) return null;
 
-        // Return a minimal object—id & email are enough; name optional
-        return {
-          id: user.id,
-          email: user.email,
-          name: user.name ?? user.email,
-        };
+        return { id: user.id, email: user.email, name: user.name ?? user.email };
       },
     }),
   ],
+
   callbacks: {
-      async jwt({ token, user }) {
-    if (user) { token.id = (user as any).id; token.email = user.email; token.name = user.name; }
-    // Load activeHouseholdId on login
-    if (token?.id) {
-      const u = await prisma.user.findUnique({ where: { id: token.id as string }, select: { activeHouseholdId: true } });
-      (token as any).activeHouseholdId = u?.activeHouseholdId ?? null;
-    }
-    return token;
-  },
-  async session({ session, token }) {
-    if (session.user && token) {
-      (session.user as any).id = token.id as string;
-      session.user.email = token.email as string;
-      session.user.name = (token.name as string) ?? session.user.email ?? '';
-      // expose active
-      (session.user as any).activeHouseholdId = (token as any).activeHouseholdId ?? null;
-    }
-    return session;
+    // Runs on sign-in, and also when you call useSession().update()
+    async jwt({ token, user, trigger, session }) {
+      // On sign-in, seed base fields
+      if (user) {
+        token.id = (user as any).id;
+        token.email = user.email;
+        token.name = user.name;
+      }
+
+      // Re-hydrate activeHouseholdId when:
+      // - user just signed in, OR
+      // - client called useSession().update() (trigger === 'update')
+      if (token?.id && (user || trigger === 'update')) {
+        const u = await prisma.user.findUnique({
+          where: { id: token.id as string },
+          select: { activeHouseholdId: true },
+        });
+        (token as any).activeHouseholdId = u?.activeHouseholdId ?? null;
+      }
+
+      return token;
+    },
+
+    async session({ session, token }) {
+      if (session.user && token) {
+        (session.user as any).id = token.id as string;
+        session.user.email = (token.email as string) ?? session.user.email ?? '';
+        session.user.name = (token.name as string) ?? session.user.name ?? '';
+        // expose active household both in user (if you read it there) and/or at top level
+        (session.user as any).activeHouseholdId = (token as any).activeHouseholdId ?? null;
+        (session as any).activeHouseholdId = (token as any).activeHouseholdId ?? null;
+      }
+      return session;
     },
   },
 };
