@@ -1,4 +1,5 @@
-import { SessionProvider } from "next-auth/react";
+// src/pages/_app.tsx
+import { SessionProvider, useSession } from "next-auth/react";
 import type { AppProps } from "next/app";
 import { useRouter } from "next/router";
 import { useEffect } from "react";
@@ -7,10 +8,15 @@ import "../styles/globals.css";
 function InviteBanner() {
   const { query, replace } = useRouter();
   const joined = query.joined === "1";
-  const household = typeof query.household === "string" ? query.household : null;
-  const inviteError = typeof query.invite_error === "string" ? query.invite_error : null;
+  const household =
+    typeof query.household === "string" ? query.household : null;
+  const inviteError =
+    typeof query.invite_error === "string" ? query.invite_error : null;
 
-  // ⬇️ NEW: lock the active household immediately after landing from invite
+  // import/use this so we can refresh the session after server-side change
+  const { update } = useSession();
+
+  // Single effect: activate -> refresh session -> strip query
   useEffect(() => {
     (async () => {
       if (joined && household) {
@@ -20,15 +26,17 @@ function InviteBanner() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ householdId: household }),
           });
-        } catch (_) {
-          // ignore; banner will still show, and user can switch manually
+          // refresh the NextAuth session snapshot so other pages see the new activeHouseholdId
+          await update();
+        } catch {
+          // ignore
         } finally {
-          // remove query params so auto-create logic won't misinterpret them
+          // remove query params so other logic doesn't misinterpret them
           replace("/", undefined, { shallow: true });
         }
       }
     })();
-  }, [joined, household, replace]);
+  }, [joined, household, replace, update]);
 
   if (!joined && !inviteError) return null;
 
@@ -61,7 +69,10 @@ function InviteBanner() {
   );
 }
 
-export default function App({ Component, pageProps: { session, ...pageProps } }: AppProps) {
+export default function App({
+  Component,
+  pageProps: { session, ...pageProps },
+}: AppProps) {
   return (
     <SessionProvider session={session}>
       <InviteBanner />
