@@ -1,8 +1,7 @@
-// src/pages/api/household/activate.ts
 import type { NextApiRequest, NextApiResponse } from "next";
-import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/pages/api/auth/[...nextauth]";
+import { prisma } from "@/lib/prisma";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") {
@@ -11,24 +10,22 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   const session = (await getServerSession(req, res, authOptions)) as
-    | { user?: { id?: string; email?: string | null } }
+    | { user?: { id?: string } }
     | null;
 
-  const sid = session?.user?.id;
-  if (!sid) return res.status(401).json({ error: "Sign in required" });
+  if (!session?.user?.id) return res.status(401).json({ error: "Sign in required" });
 
-  const { householdId } = (req.body ?? {}) as { householdId?: string };
+  const { householdId } = req.body as { householdId?: string };
   if (!householdId) return res.status(400).json({ error: "Missing householdId" });
 
-  // Only allow switching to a household the user is a member of
   const membership = await prisma.membership.findFirst({
-    where: { userId: sid, householdId },
+    where: { userId: session.user.id, householdId },
     select: { id: true },
   });
-  if (!membership) return res.status(403).json({ error: "Not a member of that household" });
+  if (!membership) return res.status(403).json({ error: "Not a member of this household" });
 
   await prisma.user.update({
-    where: { id: sid },
+    where: { id: session.user.id },
     data: { activeHouseholdId: householdId },
   });
 
