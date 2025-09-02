@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/pages/api/auth/[...nextauth]";
-import { prisma } from "@/lib/prisma";
+import { reconcileActiveHousehold } from "@/lib/households";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") {
@@ -13,21 +13,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     | { user?: { id?: string } }
     | null;
 
-  if (!session?.user?.id) return res.status(401).json({ error: "Sign in required" });
+  const uid = session?.user?.id;
+  if (!uid) return res.status(401).json({ error: "Sign in required" });
 
-  const { householdId } = req.body as { householdId?: string };
-  if (!householdId) return res.status(400).json({ error: "Missing householdId" });
-
-  const membership = await prisma.membership.findFirst({
-    where: { userId: session.user.id, householdId },
-    select: { id: true },
-  });
-  if (!membership) return res.status(403).json({ error: "Not a member of this household" });
-
-  await prisma.user.update({
-    where: { id: session.user.id },
-    data: { activeHouseholdId: householdId },
+  const { householdId } = (req.body ?? {}) as { householdId?: string };
+  const { activeId, changed } = await reconcileActiveHousehold(uid, {
+    preferredId: householdId ?? null,
+    write: true,
   });
 
-  return res.status(200).json({ ok: true });
+  if (!activeId) return res.status(403).json({ error: "No valid household for user" });
+  return res.status(200).json({ ok: true, activeHouseholdId: activeId, changed });
 }

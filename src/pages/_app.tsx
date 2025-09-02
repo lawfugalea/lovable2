@@ -1,7 +1,7 @@
 import { SessionProvider, useSession } from "next-auth/react";
 import type { AppProps } from "next/app";
 import { useRouter } from "next/router";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import "../styles/globals.css";
 
 function InviteBanner() {
@@ -11,6 +11,7 @@ function InviteBanner() {
   const inviteError = typeof query.invite_error === "string" ? query.invite_error : null;
   const { update } = useSession();
 
+  // 1) After invite landing, activate preferred household and refresh session
   useEffect(() => {
     (async () => {
       if (joined && household) {
@@ -27,6 +28,19 @@ function InviteBanner() {
       }
     })();
   }, [joined, household, replace, update]);
+
+  // 2) On first mount, reconcile active household (handles case #1 removal + stale sessions)
+  const ran = useRef(false);
+  useEffect(() => {
+    (async () => {
+      if (ran.current) return;
+      ran.current = true;
+      try {
+        await fetch("/api/household/reconcile", { method: "POST" });
+        await update({ reason: "reconcile" } as any);
+      } catch {}
+    })();
+  }, [update]);
 
   if (!joined && !inviteError) return null;
 

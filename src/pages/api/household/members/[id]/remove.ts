@@ -1,36 +1,49 @@
-import type { NextApiRequest, NextApiResponse } from 'next';
-import { prisma } from '@/lib/prisma';
-import { getServerSession } from 'next-auth/next';
-import { authOptions } from '@/pages/api/auth/[...nextauth]';
+import type { NextApiRequest, NextApiResponse } from "next";
+import { getServerSession } from "next-auth/next";
+import { authOptions } from "@/pages/api/auth/[...nextauth]";
+import { prisma } from "@/lib/prisma";
+import { reconcileActiveHousehold } from "@/lib/households";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (req.method !== 'POST') { res.setHeader('Allow', ['POST']); return res.status(405).end('Method Not Allowed'); }
+  if (req.method !== "POST") {
+    res.setHeader("Allow", ["POST"]);
+    return res.status(405).end("Method Not Allowed");
+  }
 
-  const sess = (await getServerSession(req, res, authOptions as any)) as any;
-  const actingUserId = sess?.user?.id as string | undefined;
-  if (!actingUserId) return res.status(401).json({ error: 'Unauthorized' });
+  const session = (await getServerSession(req, res, authOptions)) as
+    | { user?: { id?: string } }
+    | null;
+  const actorId = session?.user?.id;
+  if (!actorId) return res.status(401).json({ error: "Sign in required" });
 
-  const membershipId = req.query.id as string;
-  if (!membershipId) return res.status(400).json({ error: 'Missing membership id' });
+  const memberId = req.query.id as string;
+  if (!memberId) return res.status(400).json({ error: "Missing member id" });
 
-  // Who are we removing?
-  const target = await prisma.membership.findUnique({
-    where: { id: membershipId },
-    select: { id: true, userId: true, role: true, householdId: true },
+  // Load membership being removed
+  const membership = await prisma.membership.findUnique({
+    where: { id: memberId },
+    select: { id: true, userId: true, householdId: true, role: true },
   });
-  if (!target) return res.status(404).json({ error: 'Membership not found' });
+  if (!membership) return res.status(404).json({ error: "Membership not found" });
 
-  // Acting user must be OWNER in that household
-  const acting = await prisma.membership.findFirst({
-    where: { userId: actingUserId, householdId: target.householdId },
+  // Actor must be OWNER of the same household
+  const actor = await prisma.membership.findFirst({
+    where: { userId: actorId, householdId: membership.householdId },
     select: { role: true },
   });
-  if (!acting || acting.role !== 'OWNER') return res.status(403).json({ error: 'Forbidden: owner role required' });
+  if (!actor || actor.role !== "OWNER") {
+    return res.status(403).json({ error: "Owner role required" });
+  }
+  if (membership.role === "OWNER") {
+    return res.status(400).json({ error: "Cannot remove an owner" });
+  }
 
-  // Safety rails
-  if (target.role === 'OWNER') return res.status(400).json({ error: 'Cannot remove the household owner' });
-  if (target.userId === actingUserId) return res.status(400).json({ error: 'Owners cannot remove themselves' });
+  // Remove and reconcile the removed user's active household
+  await prisma.$transaction(async (tx) => {
+    await tx.membership.delete({ where: { id: membership.id } });
+    // Important: fix their activeHouseholdId immediately
+    await reconcileActiveHousehold(membership.userId, { write: true });
+  });
 
-  await prisma.membership.delete({ where: { id: target.id } });
   return res.status(200).json({ ok: true });
 }
