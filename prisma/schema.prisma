@@ -171,3 +171,36 @@ enum ShoppingItemStatus {
   ACTIVE
   DONE
 }
+
+model ShoppingTemplate {
+  id          String                 @id @default(cuid())
+  householdId String
+  name        String
+  createdAt   DateTime               @default(now())
+  items       ShoppingTemplateItem[] // <-- one-to-many
+
+  @@index([householdId])
+}
+
+model ShoppingTemplateItem {
+  id String @id @default(cuid())
+
+  // FK column
+  templateId String
+
+  // RELATION field (this is what Prisma was missing)
+  template ShoppingTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  // optional link to catalogue product
+  productId String?
+
+  name       String
+  quantity   Decimal @default(1)
+  unitId     String?
+  categoryId String?
+  note       String?
+
+  @@index([templateId])
+  @@index([unitId])
+  @@index([categoryId])
+}
